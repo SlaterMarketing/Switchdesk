@@ -2,6 +2,12 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.43.0
+
+- **Files the agent makes show as cards in the chat, like artifacts in Claude's app.** When a reply makes something for you (a PDF it exported, a deck, a Word document, an image, a page, notes), each file gets a card under the reply with its name, what kind of file it is and where it was saved. Click the card to see it beside the chat, **Open** to open it in its own app, or the folder button to show it in its folder. It works wherever the file was saved, so a board deck exported to Documents → Clients shows up, not just files in the project. Code the agent edits stays in the changes card as before.
+- **Paths in a reply are clickable.** When the agent says "It's saved at C:\Users\…\deck.pdf", click the path to see the file.
+- **Files, to find things again.** **Files** in Desk's sidebar lists everything agents have made in this project, newest first, grouped by day, with a search box. Each one opens, shows in its folder, or takes you back to the chat that made it. Opening a past chat brings its files back as cards and in the panel beside it.
+
 ## 0.42.0
 
 - **Desk looks much more like Claude's desktop app.** Anything you open while chatting (a file, a web preview, the board) now opens in a panel on the **right**, and the chat stays in the middle instead of being squeezed to the side. Drag the line between them to resize.

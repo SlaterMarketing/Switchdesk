@@ -62,7 +62,7 @@ Make the cart total handle an empty cart, in \`cart.js\`.
 - Keep the rest as it is
 `;
 
-// A scripted turn from $FAKE_AGENT_DEMO: { read }, { write: { path, content } }, { run: { command, output } },
+// A scripted turn from $FAKE_AGENT_DEMO: { read }, { write: { path, content } }, { make: { path, content } }, { run: { command, output } },
 // { say } and { wait } steps, each shown the way a real agent's would be.
 let stopped = false; // the turn was cancelled
 let wake = () => {};
@@ -81,8 +81,12 @@ async function demo(steps) {
     else if (s.read) {
       up({ sessionUpdate: 'tool_call', toolCallId: id, title: `Read ${s.read}`, kind: 'read', status: 'pending', locations: [{ path: path.join(cwd, s.read) }], rawInput: { path: path.join(cwd, s.read) } });
       up({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' });
+    } else if (s.make) {
+      // A file made by something the agent ran (an export, say), with no edit tool call to show.
+      fs.mkdirSync(path.dirname(s.make.path), { recursive: true });
+      fs.writeFileSync(s.make.path, s.make.from ? fs.readFileSync(s.make.from) : s.make.content);
     } else if (s.write) {
-      const file = path.join(cwd, s.write.path);
+      const file = path.isAbsolute(s.write.path) ? s.write.path : path.join(cwd, s.write.path);
       up({ sessionUpdate: 'tool_call', toolCallId: id, title: `Edit ${s.write.path}`, kind: 'edit', status: 'pending', locations: [{ path: file }], rawInput: { path: file } });
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, s.write.content);

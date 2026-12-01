@@ -42,6 +42,7 @@ const agents = require('./agents');
 const { CodexSession, codexStatus, codexModels, codexSessions, codexHistory } = require('./codex-session');
 const { AcpSession, acpStatus, acpSessions, acpHistory } = require('./acp-session');
 const { stripAppNotes } = require('./agent-events');
+const made = require('./made');
 
 const APP_ROOT = path.join(__dirname, '..');
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -861,6 +862,9 @@ async function loadSubagent(ctx, sessionId, agentId, cwd, account) {
 const chats = new Map(); // `${window id}:${chatId}` -> { ctx, session, effort, turn, approvals: Map(reqId -> resolve) }
 const chatKey = (ctx, chatId) => `${ctx.id}:${chatId}`;
 const turnSnapshots = new Map(); // turnId -> TurnSnapshot, kept for Undo
+// Everything agents made, kept between runs, for Desk's cards and its Files list (made.js).
+let madeStore = null;
+const madeFiles = () => (madeStore ||= new made.MadeStore(path.join(app.getPath('userData'), 'made.json')));
 
 function editTarget(input) {
   return input?.file_path || input?.notebook_path || null;
@@ -907,7 +911,30 @@ async function finishTurn(chatId, chat) {
     console.error('snapshot diff failed', err);
   }
   turnSnapshots.set(turn.id, turn.snap);
-  sendTo(chat.ctx, 'chat-turn-end', { chatId, turnId: turn.id, changes });
+  sendTo(chat.ctx, 'chat-turn-end', { chatId, turnId: turn.id, changes, made: await madeInTurn(chat, turn, changes) });
+}
+
+// The files a turn made that its snapshot didn't see: saved outside the folder (an exported PDF in
+// Documents), or made in it by a command. Each one, and each file the snapshot did see, can then be
+// shown by Desk (made:* below), which only shows files an agent made.
+async function madeInTurn(chat, turn, changes) {
+  const store = madeFiles();
+  for (const c of changes) if (!c.deleted) store.allow(c.path);
+  if (chat.ctx.remote || !turn.made) return [];
+  try {
+    const seen = new Set(changes.map((c) => path.normalize(c.path)));
+    const found = await made.resolveMade(turn.made, { since: turn.started, cwd: chat.cwd });
+    const out = [];
+    for (const f of found) {
+      if (seen.has(f.abs)) continue;
+      store.allow(f.abs);
+      out.push({ ...f, rel: inWorkspace(chat.ctx, f.abs) ? relOf(chat.ctx, f.abs) : null });
+    }
+    return out;
+  } catch (err) {
+    console.error('finding the files a turn made failed', err);
+    return [];
+  }
 }
 
 // Rewind: puts the workspace back how it was before the first of these turns (oldest first).
@@ -967,7 +994,7 @@ function backgroundTurn(ctx, chatId, chat, ev) {
   if (chat.turn || !chat.backgroundOwed || !starts) return;
   chat.backgroundOwed = false;
   const touched = [];
-  const turn = { id: crypto.randomUUID(), snap: { touch: (abs) => touched.push(abs) }, blocks: new Map() };
+  const turn = { id: crypto.randomUUID(), snap: { touch: (abs) => touched.push(abs) }, blocks: new Map(), started: Date.now(), made: made.collector() };
   // Edits made before the snapshot is ready are read first, as with any turn.
   turn.snapReady = beginSnapshot(ctx, chat).then((snap) => {
     touched.forEach((abs) => snap.touch(abs));
@@ -1022,6 +1049,7 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
       chat.lastActive = Date.now();
       backgroundTurn(ctx, chatId, chat, ev);
       trackStream(ctx, chat.turn, ev);
+      if (chat.turn && chat.turn.made) chat.turn.made.add(ev);
       sendTo(ctx, 'chat-event', { chatId, ev });
       if (ev.type === 'result') finishTurn(chatId, chat);
     },
@@ -1167,7 +1195,8 @@ async function chatSend(ctx, chatId, { content, mode, model, effort, sessionId, 
   asleep.delete(key);
   if (!chat || !chat.session.alive) chat = await openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount });
   else await chat.session.setModel(model);
-  const turn = { id: crypto.randomUUID(), snap: await beginSnapshot(ctx, chat), blocks: new Map() };
+  const started = Date.now();
+  const turn = { id: crypto.randomUUID(), snap: await beginSnapshot(ctx, chat), blocks: new Map(), started, made: made.collector() };
   chat.turn = turn;
   chat.lastActive = Date.now();
   chat.mode = mode;
@@ -1730,6 +1759,27 @@ function registerIpc() {
     const err = await shell.openPath(resolveInWorkspace(ctx, rel));
     if (err) throw new Error(err);
   });
+
+  // Files an agent made anywhere on this computer (made.js): shown, opened and listed by Desk. Only
+  // files an agent made, never any path at all.
+  const madePath = (abs) => {
+    if (!madeFiles().isKnown(abs)) throw new Error("Switchdesk only shows files an agent made.");
+    return path.normalize(abs);
+  };
+  handle('made:preview', (ctx, abs) => extract(madePath(abs)));
+  handle('made:url', async (ctx, abs) => {
+    const st = await fsp.stat(madePath(abs));
+    return `${pathToFileURL(madePath(abs)).href}?v=${Math.round(st.mtimeMs)}`;
+  });
+  handle('made:reveal', (ctx, abs) => shell.showItemInFolder(madePath(abs)));
+  handle('made:open', async (ctx, abs) => {
+    const err = await shell.openPath(madePath(abs));
+    if (err) throw new Error(err);
+  });
+  handle('made:remember', (ctx, session, meta, files) => madeFiles().remember({ session, chat: meta && meta.chat, agent: meta && meta.agent, folder: ctx.remote ? '' : ctx.workspace || '', files }));
+  handle('made:retitle', (ctx, session, chat) => madeFiles().retitle(session, chat));
+  handle('made:session', (ctx, session) => madeFiles().forSession(session));
+  handle('made:folder', (ctx) => madeFiles().forFolder(ctx.remote ? null : ctx.workspace || ''));
 
   handle('sessions:list', (ctx) => listSessions(ctx));
   handle('sessions:load', (ctx, id, cwd, account) => loadSession(ctx, id, cwd, account));
@@ -2690,6 +2740,7 @@ app.on('before-quit', () => {
   rememberWindows();
   quitting = true;
   saveSettingsNow();
+  if (madeStore) madeStore.saveNow();
 });
 // Anything saved while the windows closed.
 app.on('will-quit', () => settingsTimer && saveSettingsNow());

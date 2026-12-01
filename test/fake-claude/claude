@@ -112,12 +112,16 @@ async function demo(steps) {
       const file = path.join(process.cwd(), s.read);
       assistant([{ type: 'tool_use', id, name: 'Read', input: { file_path: file } }]);
       toolResult(id, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+    } else if (s.make) {
+      // A file made by a command it ran (an export, say), with no edit tool call of its own.
+      fs.mkdirSync(path.dirname(s.make.path), { recursive: true });
+      fs.writeFileSync(s.make.path, s.make.from ? fs.readFileSync(s.make.from) : s.make.content);
     } else if (s.write) {
-      const file = path.join(process.cwd(), s.write.path);
+      const file = path.isAbsolute(s.write.path) ? s.write.path : path.join(process.cwd(), s.write.path);
       const input = { file_path: file, content: s.write.content };
       assistant([{ type: 'tool_use', id, name: 'Write', input }]);
       const answer = await permission('Write', input, id);
-      if (answer.behavior === 'allow') fs.writeFileSync(file, s.write.content);
+      if (answer.behavior === 'allow') fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, s.write.content);
       toolResult(id, answer.behavior === 'allow' ? 'File written.' : answer.message);
     } else if (s.run) {
       const input = { command: s.run.command, description: s.run.description || '' };
