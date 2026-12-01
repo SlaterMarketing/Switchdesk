@@ -1,6 +1,6 @@
 /* global $, h, state, desk, toast, renderMarkdown, toRel, openFile, openDiff, reloadOpenFiles, refreshFiles, renderTree,
    activeTab, activateTab, cliState, showSetup, autoGrow, MODES, MODE_LABEL, EDIT_TOOLS, HIDDEN_TOOLS, refreshGit, reviews, addReviews, dropReviews, revealFirstChange, renderWorktreeBar, refreshWorktree, closeWorktreeChat, openPlanDoc, renderCompareBar, opinionDone, secondOpinion, longRunTurnEnded, longRunApproval,
-   acct, chatAccount, multiAccount, renderAccountPill, noteAccountUsage, signInAccount, agentOf, agentLabel, renderAgentPicker, agentState, agentStatus, agentInfo, reopenAgentChat, markPristine, deskGreeting */
+   acct, chatAccount, multiAccount, renderAccountPill, noteAccountUsage, signInAccount, agentOf, agentLabel, renderAgentPicker, agentState, agentStatus, agentInfo, reopenAgentChat, markPristine, noteMade, restoreMade, linkMadePaths, deskGreeting */
 'use strict';
 
 // ------------------------------------------------------------------ chat tabs
@@ -467,6 +467,7 @@ async function renameChat(id, title, chat) {
     else delete titles[id];
     const keep = Object.entries(titles).slice(-500);
     state.settings = await desk.setSettings({ chatTitles: Object.fromEntries(keep) });
+    if (title) desk.made.retitle(id, title).catch(() => {});
   }
   loadHistory();
 }
@@ -593,6 +594,7 @@ async function openSession(row, worktree, account) {
   chat.lastReply = null;
   chat.resumeAt = null;
   renderPast(chat, msgs);
+  await restoreMade(chat, row.id);
   appendChat(h('div', { class: 'notice' }, 'Continuing this conversation. New messages resume it in Claude Code.'), chat);
   switchChat(chat.id);
   loadHistory();
@@ -789,11 +791,15 @@ function queueRender(chat, block) {
     requestAnimationFrame(() => {
       for (const [b, c] of renderQueued) {
         renderMarkdown(b.el, b.text);
+        relinkMade(c);
         scrollChat(c);
       }
       renderQueued = new Map();
     });
 }
+
+// A reply drawn again (it streams in) loses its links to the files the chat made: put them back.
+const relinkMade = (chat) => chat.outputs && chat.outputs.size && linkMadePaths(chat);
 
 function handleEvent(chat, ev) {
   if (ev.parent_tool_use_id) return subagentEvent(chat, ev); // shown when you open its row (subagents.js)
@@ -981,6 +987,7 @@ function handleStream(chat, turn, e) {
       else $('summary', b.el).textContent = 'Thought for a moment';
     } else if (b && b.kind === 'text') {
       renderMarkdown(b.el, b.text);
+      relinkMade(chat);
     }
   }
 }
@@ -1881,16 +1888,19 @@ desk.onChatEvent(({ chatId, ev }) => {
   if (chat) handleEvent(chat, ev);
 });
 
-desk.onChatTurnEnd(async ({ chatId, turnId, changes }) => {
+desk.onChatTurnEnd(async ({ chatId, turnId, changes, made }) => {
   const chat = chatById(chatId);
   if (chat && chat.worktree) {
     // Changes made in the chat's own copy: shown in its card, reviewed when merged.
     for (const c of changes || []) c.worktree = true;
     if (changes && changes.length) changesCard(chat, turnId, changes);
+    noteMade(chat, [], made);
     refreshWorktree(chat);
     return;
   }
   if (chat && changes && changes.length) changesCard(chat, turnId, changes);
+  // What it made for you (documents, exports, wherever they were saved), as cards (deskview.js).
+  if (chat) noteMade(chat, changes, made);
   if (changes && changes.length) addReviews(changes);
   await reloadOpenFiles();
   refreshFiles();

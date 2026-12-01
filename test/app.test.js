@@ -582,6 +582,76 @@ test('Desk, like Claude\'s app: live previews, Copy and Retry, and chats you can
   }
 });
 
+test('Desk shows the files an agent made as cards, wherever it saved them, and lists them all under Files', { timeout: 90000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const demo = path.join(p.agentDir, 'demo.json');
+  const clients = path.join(p.home, 'Documents', 'Clients');
+  const notes = path.join(clients, 'Board notes.md');
+  const pdf = path.join(clients, 'Board update - 1 Dec.pdf');
+  require('fs').writeFileSync(
+    demo,
+    JSON.stringify([
+      {
+        match: 'make the board pack',
+        steps: [
+          { write: { path: notes, content: '# Board notes\n\nRevenue is up.\n' } },
+          { make: { path: pdf, content: '%PDF-1.4\n%%EOF\n' } },
+          { write: { path: 'lib/tax.js', content: 'module.exports = (n) => n * 0.2;\n' } },
+          { say: `Made the pack. It's saved at \`${pdf}\`.` },
+        ],
+      },
+    ])
+  );
+  const { app, w, errors } = await launch(p, dir, { FAKE_AGENT_DEMO: demo });
+  try {
+    await app.evaluate(({ shell }) => {
+      global.opened = [];
+      shell.openPath = async (f) => (global.opened.push(f), '');
+      shell.showItemInFolder = (f) => global.opened.push('reveal:' + f);
+    });
+    await w.click('#view-switch [data-view=desk]');
+    await w.waitForFunction(() => document.body.classList.contains('desk'));
+    await chatWith(w, 'cursor');
+    await sendMessage(w, 'make the board pack');
+    await idle(w);
+    // Each file it made for you is a card under the reply: the one it wrote outside the folder and
+    // the PDF it only named. The code it changed stays in the changes card.
+    await w.waitForSelector('.messages-pane:not(.hidden) .made-card');
+    const cards = await w.$$eval('.messages-pane:not(.hidden) .made-card', (els) => els.map((e) => e.innerText));
+    assert.equal(cards.length, 2, `two cards: ${cards}`);
+    assert.ok(cards.some((c) => c.includes('Board update - 1 Dec.pdf') && c.includes('PDF') && /~.Documents.Clients/.test(c)), cards.join('|'));
+    assert.ok(cards.some((c) => c.includes('Board notes.md')));
+    assert.ok(!cards.some((c) => c.includes('tax.js')));
+    // Above the reply's foot, as part of the reply.
+    assert.equal(await w.evaluate(() => document.querySelector('.messages-pane:not(.hidden) .made-cards').nextElementSibling.classList.contains('turn-foot')), true);
+    // Open and Show in folder work on files outside the folder.
+    await w.click('.messages-pane:not(.hidden) .made-card:has-text("Board update") .made-act.open');
+    await w.click('.messages-pane:not(.hidden) .made-card:has-text("Board update") .made-act:not(.open)');
+    for (let i = 0; i < 50 && (await app.evaluate(() => global.opened.length)) < 2; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(await app.evaluate(() => global.opened), [pdf, 'reveal:' + pdf]);
+    // A card shows its file beside the chat; so does the path in the reply.
+    await w.click('.messages-pane:not(.hidden) .made-card:has-text("Board notes")');
+    await w.waitForSelector('#desk-outputs .out-doc h1:has-text("Board notes")');
+    await w.click('.messages-pane:not(.hidden) code.made-link');
+    await w.waitForSelector('#desk-outputs .out-title:has-text("Board update - 1 Dec.pdf")');
+    // Only files an agent made can be shown this way.
+    await assert.rejects(w.evaluate((f) => desk.made.preview(f), path.join(dir, 'cart.js')));
+    // Files: everything made in this project, to find again later.
+    await w.waitForFunction(() => activeChat().sessionId);
+    await w.waitForFunction(() => desk.made.forFolder().then((l) => l.length === 2), null, { timeout: 10000, polling: 300 });
+    await w.click('#nav-files');
+    await w.waitForSelector('.made-lib-row');
+    assert.equal(await w.$$eval('.made-lib-row', (r) => r.length), 2);
+    await w.fill('.modal input.big', 'notes');
+    await w.waitForFunction(() => document.querySelectorAll('.made-lib-row').length === 1);
+    assert.match(await w.$eval('.made-lib-row', (e) => e.innerText), /Board notes\.md/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
 test('Desk projects: make one with instructions, see its home, and swap back', { timeout: 90000 }, async () => {
   const p = profile();
   const dir = project();

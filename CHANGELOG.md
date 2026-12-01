@@ -2,6 +2,12 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.44.0
+
+- **Files the agent makes show as cards in the chat, like artifacts in Claude's app.** When a reply makes something for you (a PDF it exported, a deck, a Word document, an image, a page, notes), each file gets a card under the reply with its name, what kind of file it is and where it was saved. Click the card to see it beside the chat, **Open** to open it in its own app, or the folder button to show it in its folder. It works wherever the file was saved, so a board deck exported to Documents → Clients shows up, not just files in the project. Code the agent edits stays in the changes card as before.
+- **Paths in a reply are clickable.** When the agent says "It's saved at C:\Users\…\deck.pdf", click the path to see the file.
+- **Files, to find things again.** **Files** in Desk's sidebar lists everything agents have made in this project, newest first, grouped by day, with a search box. Each one opens, shows in its folder, or takes you back to the chat that made it. Opening a past chat brings its files back as cards and in the panel beside it.
+
 ## 0.43.1
 
 - **The agent's Preview tools no longer get stuck on a closed page.** If a page in the Preview closed itself (some sign-in and sign-out pages do) or was otherwise torn down, the agent's Preview tools kept talking to the page that had gone and every call failed with "Invalid guestInstanceId" until you restarted Switchdesk; closing and reopening the Preview didn't help. Now the Preview opens the page again in its place and the tools carry on with it, and a crashed page reloads by itself.
