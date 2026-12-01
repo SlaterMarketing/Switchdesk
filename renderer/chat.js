@@ -1,6 +1,6 @@
 /* global $, h, state, desk, toast, renderMarkdown, toRel, openFile, openDiff, reloadOpenFiles, refreshFiles, renderTree,
    activeTab, activateTab, cliState, showSetup, autoGrow, MODES, MODE_LABEL, EDIT_TOOLS, HIDDEN_TOOLS, refreshGit, reviews, addReviews, dropReviews, revealFirstChange, renderWorktreeBar, refreshWorktree, closeWorktreeChat, openPlanDoc, renderCompareBar, opinionDone, secondOpinion, longRunTurnEnded, longRunApproval,
-   acct, chatAccount, multiAccount, renderAccountPill, noteAccountUsage, signInAccount, agentOf, agentLabel, renderAgentPicker, agentState, agentStatus, agentInfo, reopenAgentChat, markPristine, noteMade, restoreMade, deskGreeting */
+   acct, chatAccount, multiAccount, renderAccountPill, noteAccountUsage, signInAccount, agentOf, agentLabel, renderAgentPicker, agentState, agentStatus, agentInfo, reopenAgentChat, markPristine, noteMade, restoreMade, linkMadePaths, deskGreeting */
 'use strict';
 
 // ------------------------------------------------------------------ chat tabs
@@ -791,11 +791,15 @@ function queueRender(chat, block) {
     requestAnimationFrame(() => {
       for (const [b, c] of renderQueued) {
         renderMarkdown(b.el, b.text);
+        relinkMade(c);
         scrollChat(c);
       }
       renderQueued = new Map();
     });
 }
+
+// A reply drawn again (it streams in) loses its links to the files the chat made: put them back.
+const relinkMade = (chat) => chat.outputs && chat.outputs.size && linkMadePaths(chat);
 
 function handleEvent(chat, ev) {
   if (ev.parent_tool_use_id) return subagentEvent(chat, ev); // shown when you open its row (subagents.js)
@@ -983,6 +987,7 @@ function handleStream(chat, turn, e) {
       else $('summary', b.el).textContent = 'Thought for a moment';
     } else if (b && b.kind === 'text') {
       renderMarkdown(b.el, b.text);
+      relinkMade(chat);
     }
   }
 }
