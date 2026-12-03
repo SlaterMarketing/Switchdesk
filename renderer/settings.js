@@ -73,10 +73,27 @@ async function settingsGeneral(body, close) {
     state.settings = await desk.setSettings({ blame: blame.checked });
     blame.checked ? showBlame() : clearBlame();
   });
+  // Off by default: agents leave out their Co-authored-by trailers, "Generated with" lines and session links.
+  const credit = h('input', { type: 'checkbox', checked: !!s.agentCredit });
+  credit.addEventListener('change', async () => {
+    state.settings = await desk.setSettings({ agentCredit: credit.checked });
+    toast(credit.checked ? 'Agents can credit themselves in new chats.' : 'Agents leave themselves out of commits and PRs in new chats.');
+  });
   body.replaceChildren(
     h('h3', {}, 'General'),
     field('Theme', theme),
     h('label', { class: 'perm-toggle' }, blame, h('div', {}, h('b', {}, 'Show who last changed each line'), h('div', { class: 'muted small' }, "The author, when and the commit message, at the end of the line you're on (git blame)."))),
+    h(
+      'label',
+      { class: 'perm-toggle' },
+      credit,
+      h(
+        'div',
+        {},
+        h('b', {}, 'Let agents credit themselves in commits and pull requests'),
+        h('div', { class: 'muted small' }, 'Lines like "Co-Authored-By: Claude", "Generated with Claude Code", a session link, "Co-authored-by: Codex" or "Made with Cursor". Off, Switchdesk turns them off in Claude Code, Copilot and Cursor and tells every agent to leave them out. Applies to chats you start next. Codex\'s own trailer also follows the commit attribution setting in your ChatGPT account.')
+      )
+    ),
     field('Claude Code location', pathInput, 'Leave blank and Switchdesk finds it for you.'),
     h(
       'div',

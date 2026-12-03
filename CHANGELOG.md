@@ -2,6 +2,10 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.45.0
+
+- **Agents no longer credit themselves in your commits and pull requests.** By default, Switchdesk now turns off the lines agents add about themselves: Claude Code's "Co-Authored-By: Claude" trailer, "Generated with Claude Code" and session link, Copilot's "Co-authored-by" trailer and Cursor's commit and PR attribution, and it tells every agent (Codex, Gemini, Qwen, Kimi and DeepSeek too) to leave them out. To have them back, turn on **Let agents credit themselves in commits and pull requests** in Settings → General. It applies to chats you start after changing it. Switchdesk changes only those keys in Copilot's and Cursor's own settings files and puts back what was there when you turn credit on again. Codex's own trailer also follows the commit attribution setting in your ChatGPT account.
+
 ## 0.44.0
 
 - **Files the agent makes show as cards in the chat, like artifacts in Claude's app.** When a reply makes something for you (a PDF it exported, a deck, a Word document, an image, a page, notes), each file gets a card under the reply with its name, what kind of file it is and where it was saved. Click the card to see it beside the chat, **Open** to open it in its own app, or the folder button to show it in its folder. It works wherever the file was saved, so a board deck exported to Documents → Clients shows up, not just files in the project. Code the agent edits stays in the changes card as before.

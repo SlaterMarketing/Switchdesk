@@ -41,6 +41,7 @@ const { LangServers, fileOf: fileOfUri } = require('./langservers');
 const agents = require('./agents');
 const { CodexSession, codexStatus, codexModels, codexSessions, codexHistory } = require('./codex-session');
 const { AcpSession, acpStatus, acpSessions, acpHistory } = require('./acp-session');
+const attribution = require('./attribution');
 const { stripAppNotes, appNote } = require('./agent-events');
 const made = require('./made');
 
@@ -122,6 +123,16 @@ function saveSettings() {
       .then(() => fs.promises.rename(tmp, settingsFile()))
       .catch(() => fs.promises.writeFile(settingsFile(), text).catch(() => {}));
   }, 1000);
+}
+// Copilot's and Cursor's attribution settings live in their own config files (attribution.js).
+// Switchdesk keeps what it replaced there, so turning credit back on puts it back.
+function syncAttribution() {
+  const saved = settings.attributionSaved || {};
+  const next = attribution.syncAll(attribution.creditOn(settings), saved);
+  if (next !== saved) {
+    settings.attributionSaved = next;
+    saveSettings();
+  }
 }
 function saveSettingsNow() {
   clearTimeout(settingsTimer);
@@ -1035,6 +1046,7 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
   // The Preview tools (preview-mcp.js), so the agent can open and check the running app itself.
   const mcp = settings.previewTools === false || ctx.remote ? null : previewBridge.serverSpec(await previewBridge.urlFor(ctx, (name, args, agent, chat) => previewTool(ctx, name, args, agent, chat)), agent, chatId);
   const hostArgs = (args) => ctx.remote.spawnArgs(chat.cwd, [bin, ...args]);
+  if (!ctx.remote) syncAttribution(); // Copilot and Cursor read theirs from their own config files
   chat.session = new Session({
     mcp,
     bin,
@@ -1053,6 +1065,8 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
     mode,
     unrestricted: permissions.policyOf(settings).skipAll,
     askRules: permissions.claudeAskRules(settings),
+    cliSettings: attribution.claudeSettings(settings),
+    note: attribution.instruction(settings),
     holdAuto: permissions.policyOf(settings).ask.length > 0,
     onEvent: (ev) => {
       chat.lastActive = Date.now();
@@ -1127,6 +1141,8 @@ async function askOnce(ctx, agent, agentAccount, prompt) {
     env: ctx.remote ? {} : agent === 'claude' ? accounts.envFor(folderAccount(ctx)) : agents.envFor(settings, agent, '', agentAccount),
     model: agent === 'claude' ? 'haiku' : '',
     mode: 'ask',
+    cliSettings: attribution.claudeSettings(settings),
+    note: attribution.instruction(settings),
     onEvent: (ev) => {
       const e = ev.type === 'stream_event' && ev.event;
       if (e && e.type === 'content_block_delta' && e.delta && e.delta.type === 'text_delta') streamed += e.delta.text;
@@ -1446,6 +1462,7 @@ function registerIpc() {
       patch = { ...patch, workspaces: Object.fromEntries(all.sort((x, y) => (y[1].savedAt || 0) - (x[1].savedAt || 0)).slice(0, 30)) };
     }
     settings = { ...settings, ...patch };
+    if ('agentCredit' in patch) syncAttribution();
     saveSettings();
     if (patch.theme) nativeTheme.themeSource = patch.theme;
     if (patch.keybindings) buildMenu(); // shortcuts changed in Settings → Keyboard
