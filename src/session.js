@@ -19,8 +19,8 @@ const CONNECT_HINT =
   "You are running inside Switchdesk, a desktop app. When the user asks to connect a service or connector (Jira, Google Sheets, Gmail, Slack, Linear and so on), when an MCP server needs authentication, or when tools you'd expect from a connector the user has turned on are missing, call the connect_mcp_server tool (from switchdesk-preview; search for it if it isn't loaded) with the service's name. It signs the user in through their browser and makes the tools available, so don't tell them to run /mcp, visit settings or start a new session until it has failed.";
 
 class ChatSession {
-  constructor({ bin, cwd, dirs, env, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules }) {
-    Object.assign(this, { bin, cwd, dirs: dirs || [], extraEnv: env || {}, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules });
+  constructor({ bin, cwd, dirs, env, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings }) {
+    Object.assign(this, { bin, cwd, dirs: dirs || [], extraEnv: env || {}, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings: cliSettings || {} });
     this.child = null;
     this.pending = new Map(); // our control request id -> resolve
     this.alive = false;
@@ -48,8 +48,10 @@ class ChatSession {
     if (this.mcp) args.push('--mcp-config', JSON.stringify({ mcpServers: { [this.mcp.name]: { type: 'stdio', command: this.mcp.command, args: this.mcp.args, env: this.mcp.env } } }));
     // Claude Code tells the model to send the user to /mcp, a terminal menu. Switchdesk does it itself.
     if (this.mcp) args.push('--append-system-prompt', CONNECT_HINT);
-    // The always-ask rules (permissions.js), which Claude then asks about in its Auto mode too.
-    if (this.askRules && this.askRules.length) args.push('--settings', JSON.stringify({ permissions: { ask: this.askRules } }));
+    // Settings for this session only: the always-ask rules (permissions.js), which Claude then asks
+    // about in its Auto mode too, and the commit and PR attribution (attribution.js).
+    const extra = { ...this.cliSettings, ...(this.askRules && this.askRules.length ? { permissions: { ask: this.askRules } } : {}) };
+    if (Object.keys(extra).length) args.push('--settings', JSON.stringify(extra));
     if (this.model) args.push('--model', this.model);
     if (this.effort) args.push('--effort', this.effort);
     if (this.sessionId) args.push('--resume', this.sessionId);

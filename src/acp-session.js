@@ -125,8 +125,9 @@ function readPlan(file) {
 class AcpSession {
   // holdAuto: Auto mode doesn't ask about anything, so with always-ask rules the agent stays in its
   // asking mode and Switchdesk says yes to all but those (permissions.js, autoApprove).
-  constructor({ bin, args, cwd, dirs, rules, env, sessionId, model, mode, label, authMethod, mcp, via, onEvent, onPermission, onExit, holdAuto }) {
-    Object.assign(this, { bin, args: args || [], cwd, dirs: dirs || [], rules: rules || '', extraEnv: env || {}, sessionId, model, mode, label: label || 'The agent', authMethod, mcp, via, onEvent, onPermission, onExit, holdAuto: !!holdAuto });
+  constructor({ bin, args, cwd, dirs, rules, env, sessionId, model, mode, label, authMethod, mcp, via, onEvent, onPermission, onExit, holdAuto, note }) {
+    // note: Switchdesk's own instructions for this agent (attribution.js).
+    Object.assign(this, { bin, args: args || [], cwd, dirs: dirs || [], rules: rules || '', extraEnv: env || {}, sessionId, model, mode, label: label || 'The agent', authMethod, mcp, via, onEvent, onPermission, onExit, holdAuto: !!holdAuto, note: note || '' });
     this.alive = false;
     this.modes = [];
     this.tools = new Map();
@@ -252,6 +253,7 @@ class AcpSession {
       this.toldContext = true;
       if (this.dirs.length) prompt.push({ type: 'text', text: '\n\n' + dirsNote(this.dirs) });
       if (this.rules) prompt.push({ type: 'text', text: '\n\n' + appNote(`The project's rules, from AGENTS.md. Follow them:\n\n${this.rules}`) });
+      if (this.note) prompt.push({ type: 'text', text: '\n\n' + appNote(this.note) });
     }
     this.turnStarted = Date.now();
     // The reply to session/prompt only comes when the turn ends, so don't wait for it here.

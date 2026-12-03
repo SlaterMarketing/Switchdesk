@@ -1809,3 +1809,42 @@ test('the status bar shows the same plan limits in every window', { timeout: 120
     await app.close().catch(() => {});
   }
 });
+
+appTest('agents leave themselves out of commits and PRs unless credit is turned on', async ({ w, p }) => {
+  const settingsArg = () => {
+    const runs = fs.readFileSync(path.join(p.agentDir, 'claude-runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.args && r.args.includes('-p'));
+    const args = runs.pop().args;
+    return args.includes('--settings') ? JSON.parse(args[args.indexOf('--settings') + 1]) : {};
+  };
+  fs.mkdirSync(path.join(p.home, '.copilot'), { recursive: true });
+  await w.evaluate(async (bin) => {
+    state.settings = await desk.setSettings({ claudePath: bin });
+    await agentStatus('claude', true);
+    await checkCli();
+  }, path.join(__dirname, 'fake-claude', 'claude'));
+  // Off by default: Claude Code's attribution is emptied, Copilot's own setting turned off, and
+  // Copilot told to leave itself out.
+  await chatWith(w, 'claude');
+  await sendMessage(w, 'hello');
+  await idle(w);
+  assert.deepEqual(settingsArg().attribution, { commit: '', pr: '', sessionUrl: false });
+  await chatWith(w, 'copilot');
+  await sendMessage(w, 'hello');
+  await idle(w);
+  assert.match(prompts(p, 'copilot').pop(), /Don't credit yourself/);
+  const copilotSettings = path.join(p.home, '.copilot', 'settings.json');
+  assert.equal(JSON.parse(fs.readFileSync(copilotSettings, 'utf8')).includeCoAuthoredBy, false);
+  // Turned on in Settings → General: new chats keep the agents' own attribution.
+  await w.evaluate(() => openSettings('general'));
+  await w.click('text=Let agents credit themselves in commits and pull requests');
+  await until(w, () => state.settings.agentCredit === true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(copilotSettings, 'utf8')), {}, "Copilot's setting is put back");
+  await chatWith(w, 'claude');
+  await sendMessage(w, 'hello again');
+  await idle(w);
+  assert.equal(settingsArg().attribution, undefined);
+  await chatWith(w, 'copilot');
+  await sendMessage(w, 'hello again');
+  await idle(w);
+  assert.doesNotMatch(prompts(p, 'copilot').pop(), /Don't credit yourself/);
+});

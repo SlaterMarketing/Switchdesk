@@ -49,8 +49,9 @@ function spawnCodex(bin, args, opts) {
 
 class CodexSession {
   // holdAuto: as for ACP agents, Auto mode asks about untrusted commands, so the always-ask rules apply.
-  constructor({ bin, cwd, dirs, env, sessionId, model, effort, mode, unrestricted, mcp, via, onEvent, onPermission, onExit, holdAuto }) {
-    Object.assign(this, { bin, cwd, dirs: dirs || [], extraEnv: env || {}, sessionId, model, effort, mode, unrestricted: !!unrestricted, mcp, via, onEvent, onPermission, onExit, holdAuto: !!holdAuto });
+  constructor({ bin, cwd, dirs, env, sessionId, model, effort, mode, unrestricted, mcp, via, onEvent, onPermission, onExit, holdAuto, note }) {
+    // note: Switchdesk's own instructions for this agent (attribution.js).
+    Object.assign(this, { bin, cwd, dirs: dirs || [], extraEnv: env || {}, sessionId, model, effort, mode, unrestricted: !!unrestricted, mcp, via, onEvent, onPermission, onExit, holdAuto: !!holdAuto, note: note || '' });
     this.alive = false;
     this.items = new Map(); // itemId -> item, for approvals that only name the item
     this.turnId = null;
@@ -79,7 +80,7 @@ class CodexSession {
     await this.rpc.request('initialize', { clientInfo: { name: 'switchdesk', title: 'Switchdesk', version: '1' }, capabilities: { experimentalApi: false, requestAttestation: false } }, 30000);
     this.rpc.notify('initialized');
     const m = (this.mode === 'auto' && this.holdAuto ? MODE.agent : MODE[this.mode]) || MODE.agent;
-    const common = { cwd: this.cwd, approvalPolicy: m.approval, sandbox: this.unrestricted && m.sandbox !== 'read-only' ? 'danger-full-access' : m.sandbox, model: this.model || null, ...(this.dirs.length ? { developerInstructions: dirsNote(this.dirs) } : {}) };
+    const common = { cwd: this.cwd, approvalPolicy: m.approval, sandbox: this.unrestricted && m.sandbox !== 'read-only' ? 'danger-full-access' : m.sandbox, model: this.model || null, ...(this.dirs.length || this.note ? { developerInstructions: [this.dirs.length ? dirsNote(this.dirs) : '', this.note].filter(Boolean).join('\n') } : {}) };
     let r;
     if (this.sessionId) {
       try {
