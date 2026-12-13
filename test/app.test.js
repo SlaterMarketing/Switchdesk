@@ -519,7 +519,7 @@ test('Desk, like Claude\'s app: live previews, Copy and Retry, and chats you can
   const page = '<!doctype html><title>Card</title><h1 id="hi">Hello page</h1><script>document.getElementById("hi").dataset.ran = "yes"</script>';
   const shot = path.join(dir, 'shot.png');
   require('fs').writeFileSync(shot, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=', 'base64'));
-  const reply = `Made it.\n\n![A shot](${shot})\n\n[Open the page](${path.join(dir, 'site', 'card.html')})\n\n\`\`\`js\nconsole.log(1)\n\`\`\``;
+  const reply = `Made it.\n\n![A shot](shot.png)\n\n[Open the page](site/card.html)\n\n[Open the full path](${path.join(dir, 'site', 'card.html')})\n\n\`\`\`js\nconsole.log(1)\n\`\`\``;
   require('fs').writeFileSync(
     demo,
     JSON.stringify([
@@ -566,8 +566,8 @@ test('Desk, like Claude\'s app: live previews, Copy and Retry, and chats you can
     assert.equal(await w.$eval('#modal-root .zoom', (i) => i.src.startsWith('data:image/png')), true);
     await w.keyboard.press('Escape');
     await w.waitForFunction(() => !document.querySelector('#modal-root .zoom'));
-    // A picture written in a reply as a local path loads, and a link to a local file opens it beside
-    // the chat instead of taking the window to an app:// address that doesn't exist.
+    // A picture written in a reply as a project path loads, and a link to a project file opens it
+    // beside the chat instead of taking the window to an app:// address that doesn't exist.
     await w.waitForFunction(() => {
       const img = document.querySelector('.messages-pane:not(.hidden) .msg-text img');
       return img && img.src.startsWith('data:image/png');
@@ -576,6 +576,13 @@ test('Desk, like Claude\'s app: live previews, Copy and Retry, and chats you can
     await w.keyboard.press('Escape');
     await w.waitForFunction(() => !document.querySelector('#workbench').classList.contains('has-outputs'));
     await w.click('.messages-pane:not(.hidden) .msg-text a:has-text("Open the page")');
+    await w.waitForSelector('#desk-outputs webview.out-live');
+    assert.match(await w.url(), /^app:\/\/desk\/renderer\/index\.html/);
+    // The same goes for a link written as an absolute path.
+    await w.click('#messages-host');
+    await w.keyboard.press('Escape');
+    await w.waitForFunction(() => !document.querySelector('#workbench').classList.contains('has-outputs'));
+    await w.click('.messages-pane:not(.hidden) .msg-text a:has-text("Open the full path")');
     await w.waitForSelector('#desk-outputs webview.out-live');
     assert.match(await w.url(), /^app:\/\/desk\/renderer\/index\.html/);
     // Code blocks and replies can be copied.

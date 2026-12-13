@@ -694,16 +694,19 @@ function renderMarkdown(el, text) {
   // Links and pictures to files on this computer open in Switchdesk instead of navigating the
   // window to an app:// address that doesn't exist.
   for (const a of el.querySelectorAll('a[href]')) {
-    const p = localFilePath(a.getAttribute('href'));
+    const href = a.getAttribute('href');
+    const p = localFilePath(href) || workspaceRel(href);
     if (!p) continue;
     a.classList.add('file-link');
     a.addEventListener('click', (e) => (e.preventDefault(), openLocalFile(p)));
   }
   for (const img of el.querySelectorAll('img[src]')) {
-    const p = localFilePath(img.getAttribute('src'));
+    const src = img.getAttribute('src');
+    const p = localFilePath(src) || workspaceRel(src);
     if (!p) continue;
-    img.alt = img.alt || p.split(/[\\/]/).pop();
-    desk.loadImage(p).then((r) => r && (img.src = `data:${r.mediaType};base64,${r.data}`), () => {});
+    const abs = isAbsPath(p) ? p : toAbs(p);
+    img.alt = img.alt || abs.split(/[\\/]/).pop();
+    desk.loadImage(abs).then((r) => r && (img.src = `data:${r.mediaType};base64,${r.data}`), () => {});
   }
 }
 
@@ -733,15 +736,50 @@ function localFilePath(src) {
   return src.replace(/[?#].*$/, '');
 }
 
+// A reply can also name a project file the way the tree does (`site/card.html`, `./shot.png`).
+// Returns it only when it really is one, so web addresses and anchors are left to the browser.
+function workspaceRel(src) {
+  if (!state.folder || !src || src.startsWith('#') || src.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(src)) return null;
+  try {
+    src = decodeURIComponent(src);
+  } catch {
+    /* keep it as written */
+  }
+  const parts = [];
+  for (const seg of src.replace(/[?#].*$/, '').replace(/\\/g, '/').split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(seg);
+  }
+  const rel = parts.join('/');
+  // A file the tree knows, or a path that clearly names one (`shot.png`) even before the watcher
+  // has caught up with a file the agent just made.
+  return rel && (state.fileSet.has(rel) || /\.[^/]+$/.test(rel)) ? rel : null;
+}
+
+// The absolute path of a file in the tree, extra folders included.
+function toAbs(rel) {
+  const key = rel.split('/')[0];
+  const extra = (state.folder.extra || []).find((f) => f.key === key);
+  const dir = extra ? extra.dir : state.folder.root;
+  return dir.replace(/\\/g, '/') + '/' + (extra ? rel.slice(key.length + 1) : rel);
+}
+
+const isAbsPath = (p) => p.startsWith('/') || p.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(p);
+
 // A file an agent linked to: the Desk panel beside the chat in Desk, an editor tab in Code, its own
 // app when it's outside the folder.
 function openLocalFile(p) {
-  const rel = /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('/') ? toRel(p) : null;
-  if (rel && state.fileSet.has(rel)) {
+  const rel = isAbsPath(p) ? toRel(p) : p;
+  // `toRel` maps a path inside the folder to its tree name; anything still absolute is elsewhere.
+  if (rel && (state.fileSet.has(rel) || !isAbsPath(rel))) {
     const chat = activeChat();
     if (chat && document.body.classList.contains('desk')) return showMade(chat, { rel, external: false, made: true, at: Date.now() });
     return openFile(rel);
   }
+  if (!isAbsPath(p)) return toast(`Couldn't find ${p} in this folder.`);
   return desk.openPath(p).catch((e) => toast(`Couldn't open ${p}: ${e.message || e}`));
 }
 
