@@ -211,7 +211,7 @@ const phoneCalls = new Map(); // id -> resolve
 function askWindow(ctx, what, args) {
   const id = crypto.randomUUID();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => phoneCalls.delete(id) && reject(new Error('Switchdesk took too long to answer.')), 15000);
+    const timer = setTimeout(() => phoneCalls.delete(id) && reject(new Error('Switchdesk took too long to answer.')), ['send', 'new'].includes(what) && (args?.target || args?.configTarget) ? 60000 : 15000);
     phoneCalls.set(id, (r) => (clearTimeout(timer), resolve(r || {})));
     sendTo(ctx, 'phone-request', { id, what, args });
   });
@@ -226,11 +226,13 @@ async function phoneAsk(what, args = {}) {
     const rank = (ch) => (ch.waiting ? 0 : ch.busy ? 1 : 2);
     chats.sort((a, b) => rank(a) - rank(b));
     // Every window, chats or not, so the phone can start a chat in any of them.
-    const workspaces = parts.filter((x) => x && x.r && !x.r.error).map((x) => ({ id: String(x.c.id), name: x.r.folder || 'No folder', waiting: chats.some((ch) => ch.workspace === String(x.c.id) && ch.waiting) }));
-    return { computer: os.hostname().replace(/\.local$/, ''), workspaces, chats };
+    const workspaces = parts.filter((x) => x && x.r && !x.r.error).map((x) => ({ id: String(x.c.id), name: x.r.folder || 'No folder', targets: x.r.targets || [], defaultTarget: x.r.defaultTarget || '', waiting: chats.some((ch) => ch.workspace === String(x.c.id) && ch.waiting) }));
+    return { computer: os.hostname().replace(/\.local$/, ''), workspaces, chats, limits: phone.planLimits(workspaces, usage.summary().limits) };
   }
   if (what === 'new') {
-    const focused = wins.find((c) => String(c.id) === String(args.workspace)) || ctxOfWindow(BrowserWindow.getFocusedWindow()) || wins[0];
+    const requested = wins.find((c) => String(c.id) === String(args.workspace));
+    if (!requested && (args.target || args.configTarget || (args.attachments?.length && args.workspace))) return { error: 'That workspace was closed. Refresh and try again.' };
+    const focused = requested || ctxOfWindow(BrowserWindow.getFocusedWindow()) || wins[0];
     const r = await askWindow(focused, 'new', args);
     return r.chat ? { chat: `${focused.id}:${r.chat}` } : r;
   }
@@ -1222,7 +1224,13 @@ async function chatSend(ctx, chatId, { content, mode, model, effort, sessionId, 
   if (!sessionId && asleep.has(key)) sessionId = asleep.get(key);
   asleep.delete(key);
   if (!chat || !chat.session.alive) chat = await openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount });
-  else await chat.session.setModel(model);
+  else {
+    await chat.session.setModel(model);
+    if (agents.AGENTS[agent].kind === 'codex') {
+      chat.session.effort = effort || '';
+      chat.effort = effort || '';
+    }
+  }
   const started = Date.now();
   const turn = { id: crypto.randomUUID(), snap: await beginSnapshot(ctx, chat), blocks: new Map(), started, made: made.collector() };
   chat.turn = turn;
@@ -1301,6 +1309,7 @@ function sleepIdleChats() {
 setInterval(sleepIdleChats, Math.min(60e3, SLEEP_AFTER)).unref();
 
 function closeChat(key) {
+  asleep.delete(key);
   const chat = chats.get(key);
   if (!chat) return;
   chat.closing = true;
@@ -1568,10 +1577,10 @@ function registerIpc() {
     if (what === 'login' && a.login) return bin ? agents.withEnv(agents.commandLine(bin, a.login), env) : null;
     return null;
   });
-  handle('agents:models', async (ctx, id) => {
-    if (id !== 'codex') return [];
+  handle('agents:models', async (ctx, id, account) => {
+    if (id !== 'codex' || !agents.findAccount(settings, id, account)) return [];
     const bin = await agents.findBin('codex', settings);
-    return bin ? codexModels(bin).catch(() => []) : [];
+    return bin ? codexModels(bin, agents.envFor(settings, id, '', account)).catch(() => []) : [];
   });
   // Past conversations an agent keeps for this folder, and one of them as messages.
   // Each account keeps its own conversations (API-key agents share one history), so ask each one.
