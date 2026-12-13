@@ -49,6 +49,7 @@ test('phone endpoints require pairing and reject cross-site writes; pass target 
     const page = await (await fetch(base + '/', { headers: { cookie } })).text();
     assert.match(page, /Account usage/);
     assert.match(page, /name="mode"/);
+    assert.match(page, /data-mode-option/);
     assert.doesNotThrow(() => new vm.Script(page.match(/<script>([\s\S]+)<\/script>/)[1]));
   } finally { await server.close(); }
 });

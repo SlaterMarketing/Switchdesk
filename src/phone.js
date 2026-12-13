@@ -182,12 +182,13 @@ form{position:sticky;bottom:0;background:var(--bg);padding:6px 0 max(6px,env(saf
 .composer textarea{display:block;field-sizing:content;width:100%;font:inherit;border:0;background:transparent;color:var(--text);padding:8px 4px;min-height:54px;max-height:160px;resize:none;outline:none}
 .composer textarea::placeholder{color:var(--dim)}
 .composer-tools{display:grid;grid-template-columns:minmax(0,1fr) 40px;grid-template-areas:'left send' 'config send';gap:4px 6px;align-items:center;margin-top:3px}
-.composer-left{grid-area:left;display:flex;align-items:center;gap:6px;min-width:0}
+.composer-left{grid-area:left;display:flex;align-items:center;gap:8px;min-width:0}
 .composer-target{grid-area:target;min-width:0}.turn-config{grid-area:config}.composer .send{grid-area:send;justify-self:end;width:40px;height:40px;min-height:40px;padding:0;border-radius:11px;display:grid;place-items:center;flex:none}.composer .send svg{width:20px;height:20px}.composer .send:disabled{opacity:.5}
 .composer select{width:100%;min-width:0;max-width:100%;font:inherit;font-size:13px;font-weight:500;line-height:1.3;color:var(--dim);background:transparent;border:0;border-radius:7px;padding:6px 2px;min-height:36px;text-overflow:ellipsis;cursor:pointer}
 .composer select option{background:var(--card);color:var(--text)}.composer select:focus-visible,.composer summary:focus-visible,.composer button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}.composer select:hover{color:var(--text)}.composer select:disabled{opacity:.65;cursor:default}
 .composer .route .meta,.composer .config-note{font-size:11px;line-height:1.35;margin:2px 0;overflow-wrap:anywhere}.composer-workspace{margin-bottom:4px}
-.composer .mode-pill{flex:none;width:auto;padding:6px 8px;min-height:32px;border:0;border-radius:8px;background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-size:12px;font-weight:600}
+.composer .mode-pill{display:inline-flex;align-items:center;gap:4px;flex:none;width:auto;padding:6px 8px;min-height:32px;border:0;border-radius:8px;background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-size:12px;font-weight:600}
+.mode-wrap{position:relative;flex:none}.mode-pill .caret{font-size:10px;line-height:1;opacity:.85}.mode-menu{position:fixed;z-index:40;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.3);padding:4px;display:flex;flex-direction:column;gap:2px}.mode-menu[hidden]{display:none}.mode-menu button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:8px;padding:8px 10px;min-height:0;color:var(--text);font:inherit;font-size:14px;font-weight:600;line-height:1.3}.mode-menu button:hover,.mode-menu button.active{background:color-mix(in srgb,var(--accent) 12%,transparent)}.mode-menu b{display:block;font-size:14px}.mode-menu span{display:block;font-size:11.5px;font-weight:400;color:var(--dim);margin-top:1px;line-height:1.35}
 .composer .mode-pill[data-mode='ask']{background:rgba(78,161,255,.16);color:#4ea1ff}
 .composer .mode-pill[data-mode='plan']{background:rgba(199,146,234,.16);color:#c792ea}
 .composer .mode-pill[data-mode='debug']{background:rgba(210,153,34,.16);color:var(--warn)}
@@ -201,7 +202,7 @@ form{position:sticky;bottom:0;background:var(--bg);padding:6px 0 max(6px,env(saf
 .back{border:none;background:none;padding:0 4px;color:var(--accent);min-height:0}.empty{color:var(--dim);text-align:center;padding:24px}.err{color:var(--bad);font-size:14px}
 
 .quota-preview details{border:0;margin-top:3px;padding:0 2px}.quota-preview summary{list-style:none;display:flex;justify-content:flex-end;align-items:center;gap:10px;min-height:28px;line-height:1.3;position:relative;padding-right:30px}.quota-preview summary::-webkit-details-marker{display:none}.usage-summary-head{display:none}.usage-mini{display:grid;grid-template-columns:auto clamp(34px,12vw,68px) auto auto;gap:4px;align-items:center;font-size:11px;color:var(--dim)}.usage-mini-left{font-size:10px;white-space:nowrap;color:var(--dim)}@media(max-width:359px){.usage-mini + .usage-mini .usage-mini-left{display:none}}.usage-mini strong{font-weight:500;color:var(--text);font-variant-numeric:tabular-nums}.usage-mini-track{height:4px;border-radius:999px;background:var(--line);overflow:hidden}.usage-mini-fill{height:100%;background:var(--good);border-radius:999px}.usage-mini-fill.mid{background:var(--warn)}.usage-mini-fill.high{background:var(--bad)}.quota-detail summary:after{content:'⌄';position:absolute;right:0;top:0;width:28px;height:28px;display:grid;place-items:center}.quota-detail[open]{position:relative}.quota-detail[open] summary{position:absolute;top:0;right:0;width:28px;min-height:28px;padding:0;display:grid;place-items:center}.quota-detail[open] summary .usage-mini{display:none}.quota-detail[open] summary:after{content:'⌃';position:static;width:auto;height:auto}.quota-detail[open] .quota-account{padding-top:2px}.quota-detail[open] .quota-account .quota-name{padding-right:30px}
-@media(min-width:600px){#app{max-width:760px;margin:0 auto}.composer{border-radius:20px;padding:14px 14px 10px 16px;box-shadow:0 8px 28px rgba(0,0,0,.07)}.composer textarea{font-size:15px;line-height:1.55;min-height:48px;padding:8px 4px 4px}.composer-tools{grid-template-columns:minmax(0,1fr) auto 40px;grid-template-areas:'left config send';gap:8px;margin-top:8px}.composer-left{gap:2px}.composer .mode-pill{padding:4px 10px;font-weight:500}.composer .turn-config{width:auto;display:flex;flex-wrap:wrap;align-items:center;gap:0 2px}.composer .turn-config select{width:auto;max-width:190px;field-sizing:content}.composer .turn-config .config-note{flex-basis:100%}.composer .send{width:36px;height:36px;min-height:36px}}
+@media(min-width:600px){#app{max-width:760px;margin:0 auto}.composer{border-radius:20px;padding:14px 14px 10px 16px;box-shadow:0 8px 28px rgba(0,0,0,.07)}.composer textarea{font-size:15px;line-height:1.55;min-height:48px;padding:8px 4px 4px}.composer-tools{grid-template-columns:minmax(0,1fr) auto 40px;grid-template-areas:'left config send';gap:8px;margin-top:8px}.composer-left{gap:8px}.composer .mode-pill{padding:4px 10px;font-weight:500}.composer .turn-config{width:auto;display:flex;flex-wrap:wrap;align-items:center;gap:0 2px}.composer .turn-config select{width:auto;max-width:190px;field-sizing:content}.composer .turn-config .config-note{flex-basis:100%}.composer .send{width:36px;height:36px;min-height:36px}}
 </style></head><body>
 <div id="app"><div class="empty">Loading…</div></div>
 <script>
@@ -209,6 +210,13 @@ let open = null, data = null, typing = false, ws = '', submitting = false, newWo
 const selectedTargets = new Map(), newTargets = new Map(), configDrafts = new Map();
 let quotaExpanded = false, previewExpanded = false;
 const MODE_OPTIONS = [['ask', 'Ask'], ['plan', 'Plan'], ['agent', 'Agent'], ['debug', 'Debug']];
+const MODE_HELP = {
+  ask: 'Answers questions, never edits',
+  plan: 'Researches, then proposes a plan to approve',
+  agent: 'Edits files and runs commands. Settings → Permissions decides what asks first',
+  debug: "Finds a bug's cause from logs while you reproduce it, then fixes it",
+};
+let modeOpen = false;
 let modeChoice = '';
 try { modeChoice = localStorage.getItem('mode') || ''; } catch (e) {}
 try { ws = localStorage.getItem('ws') || ''; } catch (e) {}
@@ -321,13 +329,50 @@ function updateTurnConfig(form = $app.querySelector('form')) {
 }
 function modePicker() {
   const current = MODE_OPTIONS.some(([id]) => id === modeChoice) ? modeChoice : (data?.mode || 'agent');
-  return '<select name="mode" class="mode-pill" data-mode="' + current + '" aria-label="Mode" title="Applies to the next message">' + MODE_OPTIONS.map(([id, label]) => '<option value="' + id + '"' + (id === current ? ' selected' : '') + '>' + label + '</option>').join('') + '</select>';
+  const label = MODE_OPTIONS.find(([id]) => id === current)?.[1] || 'Agent';
+  const options = MODE_OPTIONS.map(([id, name]) => '<button type="button" role="menuitem" data-mode-option="' + id + '"' + (id === current ? ' class="active"' : '') + '><b>' + name + '</b><span>' + MODE_HELP[id] + '</span></button>').join('');
+  return '<div class="mode-wrap"><button type="button" class="mode-pill" data-mode="' + current + '" aria-haspopup="menu" aria-expanded="false" title="Applies to the next message">' + label + ' <span class="caret" aria-hidden="true">▾</span></button><div class="mode-menu" role="menu" hidden>' + options + '</div><input type="hidden" name="mode" value="' + current + '"></div>';
+}
+function closeModeMenu() {
+  const menu = document.querySelector('.mode-menu:not([hidden])');
+  if (menu) {
+    menu.hidden = true;
+    menu.closest('.mode-wrap')?.querySelector('.mode-pill')?.setAttribute('aria-expanded', 'false');
+  }
+  modeOpen = false;
+}
+function openModeMenu(wrap) {
+  closeModeMenu();
+  const btn = wrap?.querySelector('.mode-pill'), menu = wrap?.querySelector('.mode-menu');
+  if (!btn || !menu) return;
+  menu.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const width = Math.min(290, innerWidth - 24);
+  menu.style.width = width + 'px';
+  menu.style.left = Math.max(12, Math.min(r.left, innerWidth - 12 - width)) + 'px';
+  menu.style.bottom = Math.max(12, innerHeight - r.top + 6) + 'px';
+  btn.setAttribute('aria-expanded', 'true');
+  modeOpen = true;
+}
+function chooseMode(wrap, id) {
+  if (!MODE_OPTIONS.some(([x]) => x === id)) return;
+  modeChoice = id;
+  try { localStorage.setItem('mode', id); } catch (e) {}
+  const label = MODE_OPTIONS.find(([x]) => x === id)?.[1] || 'Agent';
+  const btn = wrap.querySelector('.mode-pill'), hidden = wrap.querySelector('[name="mode"]');
+  if (hidden) hidden.value = id;
+  if (btn) {
+    btn.dataset.mode = id;
+    btn.innerHTML = label + ' <span class="caret" aria-hidden="true">▾</span>';
+  }
+  for (const b of wrap.querySelectorAll('[data-mode-option]')) b.classList.toggle('active', b.dataset.modeOption === id);
+  closeModeMenu();
 }
 function composer(target, key, placeholder, workspace = '') {
   return '<div class="composer">' + (workspace ? '<div class="composer-workspace">' + workspace + '</div>' : '') + '<textarea rows="1" aria-label="Message" placeholder="' + esc(placeholder) + '"></textarea><div class="composer-tools"><div class="composer-left"><div class="composer-target">' + target + '</div>' + modePicker() + '</div><div class="turn-config"></div><button type="submit" class="primary send" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div><div class="quota-preview">' + quotaPreview(key) + '</div></div>';
 }
 function render() {
-  if (typing || submitting || ['target', 'ws', 'model', 'effort', 'mode'].includes(document.activeElement?.name)) { if (!submitting) updateQuotaPreview(); return; }
+  if (typing || submitting || modeOpen || ['target', 'ws', 'model', 'effort', 'mode'].includes(document.activeElement?.name)) { if (!submitting) updateQuotaPreview(); return; }
   if (!data) return;
   if (data.error) return ($app.innerHTML = '<div class="card err">' + esc(data.error) + '</div>');
   const oldPanel = $app.querySelector('.quota-panel');
@@ -381,11 +426,6 @@ document.addEventListener('change', (e) => {
     if (form.dataset.new) newTargets.set(form.dataset.workspace, e.target.value);
     else selectedTargets.set(form.dataset.chat, e.target.value);
   }
-  if (e.target.name === 'mode') {
-    modeChoice = e.target.value;
-    e.target.dataset.mode = modeChoice;
-    try { localStorage.setItem('mode', modeChoice); } catch (e) {}
-  }
   if (e.target.name === 'model' || e.target.name === 'effort') {
     const { draftKey } = configContext(form);
     const draft = configDrafts.get(draftKey) || {};
@@ -405,6 +445,20 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.back) { open = null; typing = false; return render(); }
   if (t.dataset.choice) { t.disabled = true; const r = await api('/api/answer', { chat: t.dataset.chat, card: t.dataset.card, choice: t.dataset.choice }); if (r.error) alert(r.error); refresh(); }
 });
+document.addEventListener('click', (e) => {
+  const option = e.target.closest('[data-mode-option]');
+  if (option) return chooseMode(option.closest('.mode-wrap'), option.dataset.modeOption);
+  const pill = e.target.closest('.mode-pill');
+  if (pill) {
+    const wrap = pill.closest('.mode-wrap');
+    if (wrap.querySelector('.mode-menu')?.hidden) openModeMenu(wrap);
+    else closeModeMenu();
+    return;
+  }
+  closeModeMenu();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModeMenu(); });
+window.addEventListener('resize', closeModeMenu);
 document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target, box = f.querySelector('textarea'), text = box.value.trim();
