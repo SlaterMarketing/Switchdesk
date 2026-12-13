@@ -1372,6 +1372,8 @@ function registerIpc() {
     'file:url': null,
     'file:preview': null,
     'file:open-default': null,
+    'path:image': notOverSsh('Reading a linked picture'),
+    'path:open': notOverSsh('Opening a linked file'),
     'sessions:list': [],
     'sessions:load': [],
     'sessions:subagent': [],
@@ -1822,6 +1824,25 @@ function registerIpc() {
   });
   handle('file:open-default', async (ctx, rel) => {
     const err = await shell.openPath(resolveInWorkspace(ctx, rel));
+    if (err) throw new Error(err);
+  });
+
+  // A path an agent linked to in a reply: a screenshot it took, a page it exported. The page has no
+  // way to load a file outside its own app:// address, so a picture comes back as data and anything
+  // else opens in its own app.
+  const linkedPath = (p) => {
+    p = String(p || '');
+    if (p === '~' || p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
+    if (!path.isAbsolute(p)) throw new Error('Not a file path.');
+    return path.normalize(p);
+  };
+  handle('path:image', async (ctx, p) => {
+    const r = await extract(linkedPath(p));
+    if (r.kind !== 'image') throw new Error('That file is not an image.');
+    return { mediaType: r.mediaType, data: r.data };
+  });
+  handle('path:open', async (ctx, p) => {
+    const err = await shell.openPath(linkedPath(p));
     if (err) throw new Error(err);
   });
 
@@ -2483,11 +2504,11 @@ function createWindow(start) {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // The window is the app itself: a link never takes it somewhere else. A local path written in a
+  // reply (`/Users/…/page.html`) would otherwise land on a blank page under app://.
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('app://')) {
-      e.preventDefault();
-      if (/^https?:/.test(url)) shell.openExternal(url);
-    }
+    e.preventDefault();
+    if (/^https?:/.test(url)) shell.openExternal(url);
   });
   win.on('closed', () => {
     closeWindowChats(ctx);

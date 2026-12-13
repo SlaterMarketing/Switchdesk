@@ -517,18 +517,27 @@ test('Desk, like Claude\'s app: live previews, Copy and Retry, and chats you can
   const dir = project();
   const demo = path.join(p.agentDir, 'demo.json');
   const page = '<!doctype html><title>Card</title><h1 id="hi">Hello page</h1><script>document.getElementById("hi").dataset.ran = "yes"</script>';
+  const shot = path.join(dir, 'shot.png');
+  require('fs').writeFileSync(shot, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=', 'base64'));
+  const reply = `Made it.\n\n![A shot](${shot})\n\n[Open the page](${path.join(dir, 'site', 'card.html')})\n\n\`\`\`js\nconsole.log(1)\n\`\`\``;
   require('fs').writeFileSync(
     demo,
     JSON.stringify([
       { match: 'tell me a fact', steps: [{ say: 'Fact number one.' }] },
-      { match: 'make the page', steps: [{ write: { path: 'site/card.html', content: page } }, { say: 'Made it.\n\n```js\nconsole.log(1)\n```' }] },
+      { match: 'make the page', steps: [{ write: { path: 'site/card.html', content: page } }, { read: 'shot.png' }, { say: reply }] },
     ])
   );
   const { app, w, errors } = await launch(p, dir, { FAKE_AGENT_DEMO: demo });
   try {
+    await w.evaluate(async (bin) => {
+      state.settings = await desk.setSettings({ claudePath: bin });
+      await agentStatus('claude', true);
+      await checkCli();
+    }, path.join(__dirname, 'fake-claude', 'claude'));
     await w.click('#view-switch [data-view=desk]');
     await w.waitForFunction(() => document.body.classList.contains('desk'));
-    await chatWith(w, 'cursor');
+    await chatWith(w, 'claude');
+    autoAllow(w);
     await sendMessage(w, 'make the page');
     await idle(w);
     // The page shows live beside the chat, scripts and all, and flips to its code.
@@ -550,6 +559,25 @@ test('Desk, like Claude\'s app: live previews, Copy and Retry, and chats you can
     await w.waitForFunction(() => !document.querySelector('#workbench').classList.contains('has-outputs'));
     await w.click('#btn-desk-outputs');
     await w.waitForFunction(() => document.querySelector('#workbench').classList.contains('has-outputs'));
+    // A tool's screenshot (Read of an image) shows in its row; a click enlarges it.
+    await w.waitForSelector('.messages-pane:not(.hidden) .tool .out img[src^="data:image/png"]');
+    await w.click('.messages-pane:not(.hidden) .tool .out img');
+    await w.waitForSelector('#modal-root .zoom');
+    assert.equal(await w.$eval('#modal-root .zoom', (i) => i.src.startsWith('data:image/png')), true);
+    await w.keyboard.press('Escape');
+    await w.waitForFunction(() => !document.querySelector('#modal-root .zoom'));
+    // A picture written in a reply as a local path loads, and a link to a local file opens it beside
+    // the chat instead of taking the window to an app:// address that doesn't exist.
+    await w.waitForFunction(() => {
+      const img = document.querySelector('.messages-pane:not(.hidden) .msg-text img');
+      return img && img.src.startsWith('data:image/png');
+    });
+    await w.click('#messages-host');
+    await w.keyboard.press('Escape');
+    await w.waitForFunction(() => !document.querySelector('#workbench').classList.contains('has-outputs'));
+    await w.click('.messages-pane:not(.hidden) .msg-text a:has-text("Open the page")');
+    await w.waitForSelector('#desk-outputs webview.out-live');
+    assert.match(await w.url(), /^app:\/\/desk\/renderer\/index\.html/);
     // Code blocks and replies can be copied.
     assert.equal(await w.$$eval('.messages-pane:not(.hidden) pre .code-copy', (b) => b.length), 1);
     await w.click('.messages-pane:not(.hidden) .turn-foot .reply-act:has-text("Copy")');

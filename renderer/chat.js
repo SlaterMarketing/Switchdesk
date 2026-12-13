@@ -691,6 +691,24 @@ function toolResult(row, b, r) {
     if (text) $('.out', row.el).textContent = (isShell(row.name) ? `$ ${row.input.command}\n` : '') + text.slice(0, 20000);
   }
   if (b.is_error) $('.out', row.el).textContent = resultText(b.content).slice(0, 4000);
+  // Read shows a picture it took (and a browser its screenshot) as an image block, not text. Show
+  // it in the row, as Claude's own app does, so the output isn't an empty box.
+  const images = resultImages(b, r);
+  if (images.length) {
+    $('.out', row.el).append(h('div', { class: 'msg-images' }, ...images.map((im) => h('img', { src: `data:${im.mediaType};base64,${im.data}` }))));
+    row.el.classList.add('open');
+  }
+}
+
+// The pictures in a tool result, in either shape Claude Code sends them: image blocks in the
+// result's content, or the result itself.
+function resultImages(b, r) {
+  const out = [];
+  const add = (c) => c && c.type === 'image' && c.source && c.source.data && out.push({ mediaType: c.source.media_type || 'image/png', data: c.source.data });
+  if (Array.isArray(b.content)) b.content.forEach(add);
+  if (Array.isArray(r)) r.forEach(add);
+  if (!out.length && r && r.file && r.file.base64) out.push({ mediaType: r.file.type || r.file.media_type || 'image/png', data: r.file.base64 });
+  return out;
 }
 
 function resultText(content) {

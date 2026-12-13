@@ -691,6 +691,20 @@ function renderMarkdown(el, text) {
       code.addEventListener('click', () => openFile(rel, m[2] ? Number(m[2]) : undefined));
     }
   }
+  // Links and pictures to files on this computer open in Switchdesk instead of navigating the
+  // window to an app:// address that doesn't exist.
+  for (const a of el.querySelectorAll('a[href]')) {
+    const p = localFilePath(a.getAttribute('href'));
+    if (!p) continue;
+    a.classList.add('file-link');
+    a.addEventListener('click', (e) => (e.preventDefault(), openLocalFile(p)));
+  }
+  for (const img of el.querySelectorAll('img[src]')) {
+    const p = localFilePath(img.getAttribute('src'));
+    if (!p) continue;
+    img.alt = img.alt || p.split(/[\\/]/).pop();
+    desk.loadImage(p).then((r) => r && (img.src = `data:${r.mediaType};base64,${r.data}`), () => {});
+  }
 }
 
 function toRel(p) {
@@ -700,6 +714,35 @@ function toRel(p) {
   const folders = [{ key: '', dir: state.folder.root }, ...(state.folder.extra || [])].map((f) => ({ key: f.key, dir: f.dir.replace(/\\/g, '/') })).sort((a, b) => b.dir.length - a.dir.length);
   for (const f of folders) if (p.startsWith(f.dir + '/')) return (f.key ? f.key + '/' : '') + p.slice(f.dir.length + 1);
   return p.replace(/^\.\//, '');
+}
+
+// A link or picture that points at this computer rather than the web. Markdown keeps the path it
+// was written with (`/Users/…`, `file:///…`, `~/…`); loaded as-is from the page it resolves against
+// app:// and goes nowhere.
+function localFilePath(src) {
+  src = String(src || '').trim();
+  if (!src || /^(data:|blob:|https?:|mailto:|#)/i.test(src)) return null;
+  if (/^file:/i.test(src)) {
+    try {
+      src = decodeURIComponent(new URL(src).pathname);
+    } catch {
+      return null;
+    }
+    if (/^\/[A-Za-z]:\//.test(src)) src = src.slice(1); // file:///C:/… on Windows
+  } else if (!src.startsWith('/') && !src.startsWith('~/') && !/^[A-Za-z]:[\\/]/.test(src)) return null;
+  return src.replace(/[?#].*$/, '');
+}
+
+// A file an agent linked to: the Desk panel beside the chat in Desk, an editor tab in Code, its own
+// app when it's outside the folder.
+function openLocalFile(p) {
+  const rel = /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('/') ? toRel(p) : null;
+  if (rel && state.fileSet.has(rel)) {
+    const chat = activeChat();
+    if (chat && document.body.classList.contains('desk')) return showMade(chat, { rel, external: false, made: true, at: Date.now() });
+    return openFile(rel);
+  }
+  return desk.openPath(p).catch((e) => toast(`Couldn't open ${p}: ${e.message || e}`));
 }
 
 
@@ -868,6 +911,20 @@ function modal(content, { onClose } = {}) {
   $('#modal-root').append(backdrop);
   return close;
 }
+
+// A picture in the chat (a message, a tool's screenshot, a chip) opens full size when clicked.
+const ZOOMABLE = '.msg-images img, .msg-text img, .chip.image img, .out-image, .nb-out.image';
+document.addEventListener(
+  'click',
+  (e) => {
+    const img = e.target.closest && e.target.closest(ZOOMABLE);
+    if (!img || !img.getAttribute('src')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    modal([h('img', { class: 'zoom', src: img.currentSrc || img.src, alt: img.alt || '' })]);
+  },
+  true
+);
 
 function quickOpen() {
   if (!state.folder) return;

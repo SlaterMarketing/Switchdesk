@@ -77,6 +77,8 @@ contextBridge.exposeInMainWorld('desk', {
   previewFile: call('file:preview'),
   fileUrl: call('file:url'),
   openFileDefault: call('file:open-default'),
+  loadImage: call('path:image'),
+  openPath: call('path:open'),
   made: { preview: call('made:preview'), url: call('made:url'), reveal: call('made:reveal'), open: call('made:open'), remember: call('made:remember'), retitle: call('made:retitle'), forSession: call('made:session'), forFolder: call('made:folder') },
 
   listSessions: call('sessions:list'),
