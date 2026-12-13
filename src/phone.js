@@ -293,7 +293,10 @@ function targetPicker(c) {
 function newTargetPicker(space) {
   if (!space || !space.targets || !space.targets.length) return '';
   const chosen = newTargets.get(space.id) || '';
-  return '<label class="route"><select name="target" aria-label="Agent / account" title="Agent / account for the new chat"><option value="">' + esc((space.targets.find((x) => x.key === space.defaultTarget)?.label || 'Desktop default')) + '</option>' + space.targets.map((x) => '<option value="' + esc(x.key) + '"' + (chosen === x.key ? ' selected' : '') + '>' + esc(x.label) + '</option>').join('') + '</select></label>';
+  const fallback = space.targets.find((x) => x.key === space.defaultTarget);
+  const choices = space.targets.filter((x) => x.key !== space.defaultTarget);
+  if (!choices.length) return '';
+  return '<label class="route"><select name="target" aria-label="Agent / account" title="Agent / account for the new chat"><option value="">' + esc(fallback?.label || 'Desktop default') + '</option>' + choices.map((x) => '<option value="' + esc(x.key) + '"' + (chosen === x.key ? ' selected' : '') + '>' + esc(x.label) + '</option>').join('') + '</select></label>';
 }
 function configContext(form) {
   const c = form.dataset.chat && data?.chats.find((x) => x.id === form.dataset.chat);
