@@ -829,9 +829,17 @@ async function loadSession(ctx, id, cwd, account) {
     }
     if (ev.isSidechain || ev.isMeta) continue;
     if (ev.type === 'user') {
-      // A subagent's tool result names its own transcript, which its row opens.
-      const agentId = ev.toolUseResult && ev.toolUseResult.agentId;
-      if (agentId) for (const b of ev.message?.content || []) if (b.type === 'tool_result') messages.push({ role: 'tool-result', id: b.tool_use_id, agentId, text: ev.toolUseResult.isAsync ? '' : textOf(b.content) });
+      // A subagent's tool result names its own transcript, which its row opens. Every other result
+      // goes back to its tool row, pictures included, so a reopened chat looks like the live one.
+      for (const b of ev.message?.content || []) {
+        if (b.type !== 'tool_result') continue;
+        const agentId = ev.toolUseResult && ev.toolUseResult.agentId;
+        messages.push(
+          agentId
+            ? { role: 'tool-result', id: b.tool_use_id, agentId, text: ev.toolUseResult.isAsync ? '' : textOf(b.content) }
+            : { role: 'tool-result', id: b.tool_use_id, content: b.content, result: ev.toolUseResult, isError: !!b.is_error }
+        );
+      }
       const t = textOf(ev.message?.content).trim();
       if (t && !t.startsWith('<')) messages.push({ role: 'user', text: t.replace(/^\[Ask mode:[^\]]*\]\s*/, ''), after: lastReply });
     } else if (ev.type === 'attachment' && ev.attachment && ev.attachment.type === 'queued_command') {

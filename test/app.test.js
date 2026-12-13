@@ -604,6 +604,26 @@ test('Desk, like Claude\'s app: live previews, Copy and Retry, and chats you can
     await w.waitForSelector('#history-list :text("No chats match")');
     await w.fill('#history-filter', 'page and');
     await w.waitForSelector('#history-list .history-row .t:has-text("Page and facts")');
+    // Reopening the chat reads its tool results back too: the Read image is still there. Claude Code
+    // saves the transcript itself, so write the one the fake agent would have saved.
+    const saved = path.join(p.home, '.claude', 'projects', dir.replace(/[^a-zA-Z0-9]/g, '-'));
+    fs.mkdirSync(saved, { recursive: true });
+    fs.writeFileSync(
+      path.join(saved, `${id}.jsonl`),
+      [
+        { type: 'assistant', uuid: 'a-shot', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_shot', name: 'Read', input: { file_path: shot } }] } },
+        {
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: 'toolu_shot', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: fs.readFileSync(shot).toString('base64') } }] }],
+          },
+        },
+      ].map((e) => JSON.stringify(e)).join('\n') + '\n'
+    );
+    await w.evaluate(() => closeChatTab(activeChat().id));
+    await w.evaluate((sid) => openSession({ id: sid, title: 'Page and facts' }), id);
+    await w.waitForSelector('.messages-pane:not(.hidden) .tool .out img[src^="data:image/png"]');
     assert.deepEqual(errors, []);
   } finally {
     await app.close().catch(() => {});

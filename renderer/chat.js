@@ -556,6 +556,7 @@ function renderHistory(list, rows, loading) {
 
 // Shows earlier messages in a chat tab.
 function renderPast(chat, msgs) {
+  const tools = new Map();
   for (const m of msgs) {
     if (m.uuid) chat.lastReply = m.uuid;
     if (m.role === 'user') appendChat(m.steered ? steerBubble(m.text, [], true) : userBubble(chat, [m.text], { text: m.text, after: m.after || null, turnId: null }), chat);
@@ -566,8 +567,13 @@ function renderPast(chat, msgs) {
     } else if (m.role === 'tool' && !HIDDEN_TOOLS.has(m.name)) {
       const tool = toolRow(m.name, m.input, m.id, chat);
       tool.el.classList.remove('running');
+      tools.set(m.id, tool);
       appendChat(tool.el, chat);
-    } else if (m.role === 'tool-result') pastSubagent(chat, m);
+    } else if (m.role === 'tool-result') {
+      const row = m.id && tools.get(m.id);
+      if (m.agentId) pastSubagent(chat, m);
+      else if (row) toolResult(row, { content: m.content, is_error: m.isError }, m.result);
+    }
   }
 }
 
