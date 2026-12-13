@@ -1627,7 +1627,7 @@ function buildPrompt(text) {
   return `${ctx}\n\n${text}`;
 }
 
-async function send(textOverride, modeOverride, display, target, { steer: steerOk = false } = {}) {
+async function send(textOverride, modeOverride, display, target, { steer: steerOk = false, turnConfig } = {}) {
   const chat = target || activeChat();
   if (!chat) return;
   if (agentOf(chat) === 'claude') {
@@ -1701,7 +1701,7 @@ async function send(textOverride, modeOverride, display, target, { steer: steerO
     ...(asTyped ? [] : images).map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.data } })),
     { type: 'text', text: prompt },
   ];
-  const item = { content, shown, mode, images, compact, rwText: textOverride ? display || text : text };
+  const item = { content, shown, mode, images, compact, turnConfig, rwText: textOverride ? display || text : text };
   if (steering) return steer(chat, item);
   // While Claude is working, new messages wait their turn.
   if (chat.busy) {
@@ -1712,7 +1712,7 @@ async function send(textOverride, modeOverride, display, target, { steer: steerO
   return dispatch(chat, item);
 }
 
-async function dispatch(chat, { content, shown, mode, images, rwText, compact }) {
+async function dispatch(chat, { content, shown, mode, images, rwText, compact, turnConfig }) {
   if (chat.auto && chat === activeChat()) await autoPick(chat);
   // A chat taken over from another agent sends that conversation with its first message.
   if (chat.handoff) {
@@ -1728,8 +1728,8 @@ async function dispatch(chat, { content, shown, mode, images, rwText, compact })
     const r = await desk.chatSend(chat.id, {
       content,
       mode,
-      model: $('#model-select').value,
-      effort: $('#effort-select').value,
+      model: turnConfig?.model ?? $('#model-select').value,
+      effort: turnConfig?.effort ?? $('#effort-select').value,
       sessionId: chat.sessionId,
       resumeAt,
       cwd: chat.worktree ? chat.worktree.path : undefined,
