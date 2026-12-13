@@ -31,6 +31,31 @@ const same = (a, b) => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
+// The desktop ledger uses bare agent IDs for non-Claude main accounts.
+function planLimits(workspaces, limits) {
+  const targets = new Map();
+  for (const workspace of workspaces) for (const target of workspace.targets || []) targets.set(target.key, target);
+  const window = (w) => w && typeof w.pct === 'number' && Number.isFinite(w.pct)
+    ? { pct: Math.max(0, Math.min(100, w.pct)), resetsAt: typeof w.resetsAt === 'number' || typeof w.resetsAt === 'string' ? w.resetsAt : null }
+    : null;
+  return [...targets.values()].map(({ key, label }) => {
+    const [agent, account] = key.split(':');
+    const ledgerKey = agent !== 'claude' && account === 'default' ? agent : key;
+    const lim = Object.hasOwn(limits, ledgerKey) ? limits[ledgerKey] : null;
+    return { key, label, short: window(lim?.short), long: window(lim?.long), at: typeof lim?.at === 'number' && Number.isFinite(lim.at) ? lim.at : null };
+  });
+}
+
+function phoneConfigArgs(args) {
+  const out = {};
+  for (const [key, max] of [['model', 256], ['effort', 32], ['configTarget', 128], ['mode', 16]]) {
+    if (!Object.hasOwn(args, key)) continue;
+    if (typeof args[key] !== 'string' || args[key].length > max) throw new Error('Invalid ' + key + '.');
+    out[key] = args[key];
+  }
+  return out;
+}
+
 const cookieOf = (req) => (/(?:^|;\s*)sd=([^;]+)/.exec(req.headers.cookie || '') || [])[1];
 
 // ask(what, args) answers from the windows: 'state', 'send' { chat, text }, 'answer' { chat, card, choice }, 'new' { text }.
@@ -83,8 +108,8 @@ function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0' }) {
       try {
         const args = body ? JSON.parse(body) : {};
         if (req.method === 'GET' && url.pathname === '/api/state') return json(200, await ask('state'));
-        if (req.method === 'POST' && url.pathname === '/api/send') return json(200, await ask('send', { chat: String(args.chat || ''), text: String(args.text || '').slice(0, 20000) }));
-        if (req.method === 'POST' && url.pathname === '/api/new') return json(200, await ask('new', { text: String(args.text || '').slice(0, 20000), workspace: String(args.workspace || '') }));
+        if (req.method === 'POST' && url.pathname === '/api/send') return json(200, await ask('send', { chat: String(args.chat || ''), text: String(args.text || '').slice(0, 20000), target: String(args.target || '').slice(0, 128), ...phoneConfigArgs(args) }));
+        if (req.method === 'POST' && url.pathname === '/api/new') return json(200, await ask('new', { text: String(args.text || '').slice(0, 20000), workspace: String(args.workspace || ''), target: String(args.target || '').slice(0, 128), ...phoneConfigArgs(args) }));
         if (req.method === 'POST' && url.pathname === '/api/answer') return json(200, await ask('answer', { chat: String(args.chat || ''), card: String(args.card || ''), choice: String(args.choice || ''), text: String(args.text || '').slice(0, 4000) }));
         json(404, { error: 'Not found.' });
       } catch (e) {
@@ -150,16 +175,42 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}bu
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.btns button{flex:1}
 .msg{margin:8px 0;white-space:pre-wrap;word-break:break-word}.msg.user{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin-left:15%}
 .msg .who{font-size:12px;color:var(--dim)}
-form{display:flex;gap:8px;position:sticky;bottom:0;background:var(--bg);padding:8px 0}textarea{flex:1;font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);padding:10px;min-height:44px;resize:none}
+form{position:sticky;bottom:0;background:var(--bg);padding:6px 0 max(6px,env(safe-area-inset-bottom))}
+.composer{border:1px solid var(--line);background:var(--card);border-radius:16px;padding:8px 10px 6px;min-width:0}
+.composer:focus-within{border-color:color-mix(in srgb,var(--dim) 55%,var(--line))}
+#app:has(form[data-chat]){display:flex;flex-direction:column;min-height:calc(100vh - 32px);min-height:calc(100dvh - 32px - env(safe-area-inset-bottom))}#app:has(form[data-chat]) form{margin-top:auto}
+.composer textarea{display:block;field-sizing:content;width:100%;font:inherit;border:0;background:transparent;color:var(--text);padding:8px 4px;min-height:54px;max-height:160px;resize:none;outline:none}
+.composer textarea::placeholder{color:var(--dim)}
+.composer-tools{display:grid;grid-template-columns:minmax(0,1fr) 40px;grid-template-areas:'left send' 'config send';gap:4px 6px;align-items:center;margin-top:3px}
+.composer-left{grid-area:left;display:flex;align-items:center;gap:6px;min-width:0}
+.composer-target{grid-area:target;min-width:0}.turn-config{grid-area:config}.composer .send{grid-area:send;justify-self:end;width:40px;height:40px;min-height:40px;padding:0;border-radius:11px;display:grid;place-items:center;flex:none}.composer .send svg{width:20px;height:20px}.composer .send:disabled{opacity:.5}
+.composer select{width:100%;min-width:0;max-width:100%;font:inherit;font-size:13px;font-weight:500;line-height:1.3;color:var(--dim);background:transparent;border:0;border-radius:7px;padding:6px 2px;min-height:36px;text-overflow:ellipsis;cursor:pointer}
+.composer select option{background:var(--card);color:var(--text)}.composer select:focus-visible,.composer summary:focus-visible,.composer button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}.composer select:hover{color:var(--text)}.composer select:disabled{opacity:.65;cursor:default}
+.composer .route .meta,.composer .config-note{font-size:11px;line-height:1.35;margin:2px 0;overflow-wrap:anywhere}.composer-workspace{margin-bottom:4px}
+.composer .mode-pill{flex:none;width:auto;padding:6px 8px;min-height:32px;border:0;border-radius:8px;background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-size:12px;font-weight:600}
+.composer .mode-pill[data-mode='ask']{background:rgba(78,161,255,.16);color:#4ea1ff}
+.composer .mode-pill[data-mode='plan']{background:rgba(199,146,234,.16);color:#c792ea}
+.composer .mode-pill[data-mode='debug']{background:rgba(210,153,34,.16);color:var(--warn)}
+.composer .composer-target .route select{width:auto;max-width:100%}
+@media(max-width:480px){.composer-tools{gap:0 6px}.composer .send{align-self:end;margin-bottom:2px}.composer textarea{min-height:48px}.composer select{min-height:36px}}
+
 .tabs{display:flex;gap:6px;overflow-x:auto;margin:0 -16px 12px;padding:0 16px;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
 .tab{white-space:nowrap;min-height:36px;padding:6px 12px;border-radius:99px;font-size:14px}.tab.on{background:var(--text);color:var(--bg);border-color:var(--text)}.tab .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:6px;vertical-align:middle}
-form{flex-wrap:wrap}select{font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);padding:10px;width:100%}
-.logo{width:28px;height:28px;border-radius:7px}.tip{font-size:14px;display:flex;gap:10px;align-items:flex-start}.tip b{display:block}.tip button{min-height:0;padding:4px 10px;margin-left:auto}
+.quota-panel{margin-bottom:10px}.quota-panel summary{font-weight:600;cursor:pointer}.quota-account{padding:10px 0;border-top:1px solid var(--line);margin-top:8px}.quota-name{font-weight:600;font-size:14px}.quota-line{display:grid;grid-template-columns:34px minmax(40px,1fr) 70px;gap:8px;align-items:center;font-size:13px;margin-top:5px}.quota-track{height:7px;border-radius:8px;background:var(--line);overflow:hidden}.quota-fill{height:100%;background:var(--good);border-radius:8px}.quota-fill.mid{background:var(--warn)}.quota-fill.high{background:var(--bad)}.quota-value{text-align:right;font-variant-numeric:tabular-nums}.quota-reset{font-size:12px;color:var(--dim);text-align:right}.quota-preview{width:100%}.quota-preview:empty{display:none}.quota-preview details{border-top:1px solid var(--line);margin-top:5px;padding:4px 2px 0}.quota-preview summary{font-size:12px;color:var(--dim);cursor:pointer;min-height:28px;line-height:28px;overflow-wrap:anywhere}.quota-preview .quota-account{border:0;margin:0;padding:2px 0 4px}.quota-preview .quota-account .quota-name{font-size:13px}.new-route{width:100%}.new-route:empty{display:none}.route{width:100%;display:block}.route .meta{display:block;margin:0 0 4px}select{font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);padding:10px;width:100%}
+.turn-config{width:100%;min-width:0;display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:0 6px}.turn-config:empty{display:none}.turn-config label{min-width:0}.turn-config:has(label:only-child){grid-template-columns:minmax(0,1fr)}.turn-config select{min-width:0;box-sizing:border-box}.turn-config .config-note{grid-column:1/-1;margin:0}.logo{width:28px;height:28px;border-radius:7px}.tip{font-size:14px;display:flex;gap:10px;align-items:flex-start}.tip b{display:block}.tip button{min-height:0;padding:4px 10px;margin-left:auto}
 .back{border:none;background:none;padding:0 4px;color:var(--accent);min-height:0}.empty{color:var(--dim);text-align:center;padding:24px}.err{color:var(--bad);font-size:14px}
+
+.quota-preview details{border:0;margin-top:3px;padding:0 2px}.quota-preview summary{list-style:none;display:flex;justify-content:flex-end;align-items:center;gap:10px;min-height:28px;line-height:1.3;position:relative;padding-right:30px}.quota-preview summary::-webkit-details-marker{display:none}.usage-summary-head{display:none}.usage-mini{display:grid;grid-template-columns:auto clamp(34px,12vw,68px) auto auto;gap:4px;align-items:center;font-size:11px;color:var(--dim)}.usage-mini-left{font-size:10px;white-space:nowrap;color:var(--dim)}@media(max-width:359px){.usage-mini + .usage-mini .usage-mini-left{display:none}}.usage-mini strong{font-weight:500;color:var(--text);font-variant-numeric:tabular-nums}.usage-mini-track{height:4px;border-radius:999px;background:var(--line);overflow:hidden}.usage-mini-fill{height:100%;background:var(--good);border-radius:999px}.usage-mini-fill.mid{background:var(--warn)}.usage-mini-fill.high{background:var(--bad)}.quota-detail summary:after{content:'⌄';position:absolute;right:0;top:0;width:28px;height:28px;display:grid;place-items:center}.quota-detail[open]{position:relative}.quota-detail[open] summary{position:absolute;top:0;right:0;width:28px;min-height:28px;padding:0;display:grid;place-items:center}.quota-detail[open] summary .usage-mini{display:none}.quota-detail[open] summary:after{content:'⌃';position:static;width:auto;height:auto}.quota-detail[open] .quota-account{padding-top:2px}.quota-detail[open] .quota-account .quota-name{padding-right:30px}
+@media(min-width:600px){#app{max-width:760px;margin:0 auto}.composer{border-radius:20px;padding:14px 14px 10px 16px;box-shadow:0 8px 28px rgba(0,0,0,.07)}.composer textarea{font-size:15px;line-height:1.55;min-height:48px;padding:8px 4px 4px}.composer-tools{grid-template-columns:minmax(0,1fr) auto 40px;grid-template-areas:'left config send';gap:8px;margin-top:8px}.composer-left{gap:2px}.composer .mode-pill{padding:4px 10px;font-weight:500}.composer .turn-config{width:auto;display:flex;flex-wrap:wrap;align-items:center;gap:0 2px}.composer .turn-config select{width:auto;max-width:190px;field-sizing:content}.composer .turn-config .config-note{flex-basis:100%}.composer .send{width:36px;height:36px;min-height:36px}}
 </style></head><body>
 <div id="app"><div class="empty">Loading…</div></div>
 <script>
-let open = null, data = null, typing = false, ws = '';
+let open = null, data = null, typing = false, ws = '', submitting = false, newWorkspace = '';
+const selectedTargets = new Map(), newTargets = new Map(), configDrafts = new Map();
+let quotaExpanded = false, previewExpanded = false;
+const MODE_OPTIONS = [['ask', 'Ask'], ['plan', 'Plan'], ['agent', 'Agent'], ['debug', 'Debug']];
+let modeChoice = '';
+try { modeChoice = localStorage.getItem('mode') || ''; } catch (e) {}
 try { ws = localStorage.getItem('ws') || ''; } catch (e) {}
 const $app = document.getElementById('app');
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -169,23 +220,137 @@ function askCard(c, a) {
   const btns = a.choices.map((x, i) => '<button data-chat="' + esc(c.id) + '" data-card="' + esc(a.id) + '" data-choice="' + esc(x.id) + '" class="' + (i === 0 ? 'primary' : x.id === 'deny' ? 'danger' : '') + '">' + esc(x.label) + '</button>').join('');
   return '<div class="card ask"><h3>' + esc(a.title) + '</h3>' + (a.detail ? '<pre>' + esc(a.detail) + '</pre>' : '') + (a.choices.length ? '<div class="btns">' + btns + '</div>' : '<div class="meta">Answer this one on your computer.</div>') + '</div>';
 }
+function quotaTime(value) {
+  if (!value) return null;
+  const t = typeof value === 'number' ? (value < 1e12 ? value * 1000 : value) : Date.parse(value);
+  return Number.isFinite(t) && t > 0 ? t : null;
+}
+function quotaLeft(value) {
+  const t = quotaTime(value);
+  if (!t) return '';
+  const mins = Math.round((t - Date.now()) / 60000);
+  if (mins <= 0) return '';
+  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
+  if (d) return d + 'd ' + h + 'h';
+  if (h) return h + 'h' + (m ? ' ' + m + 'm' : '');
+  return m + 'm';
+}
+function quotaWindow(label, w) {
+  if (!w) return '<div class="meta">' + label + ' · Not reported</div>';
+  const pct = Math.round(Math.max(0, Math.min(100, w.pct)));
+  const reset = quotaTime(w.resetsAt);
+  const expired = reset && reset <= Date.now();
+  const left = quotaLeft(w.resetsAt);
+  return '<div class="quota-line"><span>' + label + '</span><div class="quota-track" role="progressbar" aria-label="' + label + ' used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div class="quota-fill' + (pct >= 90 ? ' high' : pct >= 70 ? ' mid' : '') + '" style="width:' + pct + '%"></div></div><span class="quota-value">' + pct + '% used</span></div>' + (reset ? '<div class="quota-reset">' + (expired ? 'Reset passed · awaiting update' : 'Resets in ' + left + ' · ' + esc(new Date(reset).toLocaleString([], { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' }))) + '</div>' : '');
+}
+function quotaAccount(q) {
+  return '<div class="quota-account"><div class="quota-name">' + esc(q.label) + '</div>' + (q.short || q.long ? quotaWindow('5h', q.short) + quotaWindow('7d', q.long) + '<div class="meta">' + (q.at ? 'Last reported ' + esc(new Date(q.at).toLocaleString()) : 'Last reported time unavailable') + '</div>' : '<div class="meta">No plan limits reported yet.</div>') + '</div>';
+}
+function quotaMini(label, w) {
+  if (!w) return '<div class="usage-mini"><span>' + label + '</span><div class="usage-mini-track"></div><span>—</span><span></span></div>';
+  const pct = Math.round(Math.max(0, Math.min(100, w.pct)));
+  const left = quotaLeft(w.resetsAt);
+  return '<div class="usage-mini"><span>' + label + '</span><div class="usage-mini-track" role="progressbar" aria-label="' + label + ' used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div class="usage-mini-fill' + (pct >= 90 ? ' high' : pct >= 70 ? ' mid' : '') + '" style="width:' + pct + '%"></div></div><strong>' + pct + '%</strong>' + (left ? '<span class="usage-mini-left">↻' + left + '</span>' : '<span></span>') + '</div>';
+}
+function quotaPreview(key) {
+  const q = (data?.limits || []).find((x) => x.key === key);
+  if (!q) return '';
+  const values = [q.short ? '5h ' + Math.round(Math.max(0, Math.min(100, q.short.pct))) + '%' : '', q.long ? '7d ' + Math.round(Math.max(0, Math.min(100, q.long.pct))) + '%' : ''].filter(Boolean).join(' · ');
+  return '<details class="quota-detail"' + (previewExpanded ? ' open' : '') + '><summary><div class="usage-summary-head"><span>Usage</span><span class="usage-summary-values">' + esc(values || 'Not reported') + '</span></div>' + quotaMini('5h', q.short) + quotaMini('7d', q.long) + '</summary>' + quotaAccount(q) + '</details>';
+}
+function quotaPanel() {
+  const limits = data?.limits || [];
+  if (!limits.length) return '';
+  return '<details class="card quota-panel"' + (quotaExpanded ? ' open' : '') + '><summary>Account usage</summary><div class="meta">Last reported by each agent · resets in your phone’s time zone</div>' + limits.map(quotaAccount).join('') + '</details>';
+}
+function updateQuotaPreview() {
+  const form = $app.querySelector('form');
+  const preview = form?.querySelector('.quota-preview');
+  if (!preview) return;
+  const c = open && data?.chats.find((x) => x.id === open);
+  const key = form.querySelector('[name="target"]')?.value || c?.target || data?.workspaces.find((x) => x.id === form.dataset.workspace)?.defaultTarget;
+  const previous = preview.querySelector('details');
+  if (previous) previewExpanded = previous.open;
+  const html = quotaPreview(key);
+  if (preview.innerHTML !== html) preview.innerHTML = html;
+}
+function targetPicker(c) {
+  if (!c.targets || !c.targets.length) return '';
+  const choices = c.targets.filter((x) => c.auto || x.key !== c.target);
+  if (!choices.length) return '';
+  const chosen = selectedTargets.get(c.id) || '';
+  const available = choices.some((x) => x.key === chosen);
+  return '<label class="route"><select name="target" aria-label="Agent / account" title="Agent / account · applies to the next message"' + (c.canSwitch ? '' : ' disabled') + '><option value="">' + esc(c.auto ? 'Auto' : c.agent + (c.account ? ' · ' + c.account : '')) + '</option>' + choices.map((x) => '<option value="' + esc(x.key) + '"' + (chosen === x.key ? ' selected' : '') + '>' + esc(x.label) + '</option>').join('') + '</select>' + (c.canSwitch ? '' : '<span class="meta">Wait until the chat is idle to switch.</span>') + (chosen && !available ? '<span class="meta">The previously selected account is no longer available. Pick another.</span>' : '') + '</label>';
+}
+function newTargetPicker(space) {
+  if (!space || !space.targets || !space.targets.length) return '';
+  const chosen = newTargets.get(space.id) || '';
+  return '<label class="route"><select name="target" aria-label="Agent / account" title="Agent / account for the new chat"><option value="">' + esc((space.targets.find((x) => x.key === space.defaultTarget)?.label || 'Desktop default')) + '</option>' + space.targets.map((x) => '<option value="' + esc(x.key) + '"' + (chosen === x.key ? ' selected' : '') + '>' + esc(x.label) + '</option>').join('') + '</select></label>';
+}
+function configContext(form) {
+  const c = form.dataset.chat && data?.chats.find((x) => x.id === form.dataset.chat);
+  const space = form.dataset.new && data?.workspaces.find((x) => x.id === form.dataset.workspace);
+  const key = form.querySelector('[name="target"]')?.value || (c ? (c.auto ? '' : c.target) : space?.defaultTarget);
+  const choice = (c?.targets || space?.targets || []).find((x) => x.key === key);
+  return { choice, key, draftKey: (c ? 'chat:' + c.id : 'new:' + form.dataset.workspace) + ':' + key, disabled: !!c && !c.canSwitch };
+}
+const effortLabel = (v) => ({none:'None', minimal:'Minimal', low:'Low', medium:'Medium', high:'High', xhigh:'X-High', max:'Max'}[v] || v);
+function availableEfforts(config, model) {
+  const entry = model ? config.models.find((m) => m.id === model) : config.models.find((m) => m.isDefault);
+  return entry && Array.isArray(entry.efforts) ? entry.efforts : config.efforts;
+}
+function configOptions(label, name, list, selected, disabled) {
+  return '<label><select name="' + name + '" aria-label="' + label + '" title="' + label + ' · first option follows desktop; changes apply to the next message"' + (disabled ? ' disabled' : '') + '>' + list.map(([value, title]) => '<option value="' + esc(value) + '"' + (value === selected ? ' selected' : '') + '>' + esc(title) + '</option>').join('') + '</select></label>';
+}
+function updateTurnConfig(form = $app.querySelector('form')) {
+  const host = form?.querySelector('.turn-config');
+  if (!host) return;
+  const { choice, draftKey, disabled } = configContext(form);
+  form.dataset.configDraftKey = draftKey;
+  if (!choice?.config) { host.innerHTML = ''; return; }
+  const config = choice.config;
+  const draft = configDrafts.get(draftKey) || {};
+  const modelOptions = [['', config.model ? (config.models.find((m) => m.id === config.model)?.label || config.model) : 'Model · default'], ['v:', 'Provider default'], ...config.models.map((m) => ['v:' + m.id, m.label + (m.id === config.model ? ' (override)' : '')])];
+  const model = draft.model ? draft.model.slice(2) : config.model;
+  const efforts = availableEfforts(config, model);
+  const effortOptions = [['', config.effort && efforts?.includes(config.effort) ? effortLabel(config.effort) : 'Effort · default'], ['v:', 'Provider default'], ...(efforts || []).map((v) => ['v:' + v, effortLabel(v) + (v === config.effort ? ' (override)' : '')])];
+  const modelValid = !draft.model || modelOptions.some(([v]) => v === draft.model);
+  const effortValid = !draft.effort || (efforts && effortOptions.some(([v]) => v === draft.effort));
+  const note = disabled ? 'Available when idle.' : !modelValid || !effortValid ? 'A selected option is no longer available. Choose again.' : config.loading ? 'Loading account models…' : '';
+  host.innerHTML = configOptions('Model', 'model', modelOptions, draft.model || '', disabled) + (efforts ? configOptions('Effort', 'effort', effortOptions, draft.effort || '', disabled) : '') + (note ? '<div class="meta config-note" role="status">' + note + '</div>' : '');
+}
+function modePicker() {
+  const current = MODE_OPTIONS.some(([id]) => id === modeChoice) ? modeChoice : (data?.mode || 'agent');
+  return '<select name="mode" class="mode-pill" data-mode="' + current + '" aria-label="Mode" title="Applies to the next message">' + MODE_OPTIONS.map(([id, label]) => '<option value="' + id + '"' + (id === current ? ' selected' : '') + '>' + label + '</option>').join('') + '</select>';
+}
+function composer(target, key, placeholder, workspace = '') {
+  return '<div class="composer">' + (workspace ? '<div class="composer-workspace">' + workspace + '</div>' : '') + '<textarea rows="1" aria-label="Message" placeholder="' + esc(placeholder) + '"></textarea><div class="composer-tools"><div class="composer-left"><div class="composer-target">' + target + '</div>' + modePicker() + '</div><div class="turn-config"></div><button type="submit" class="primary send" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div><div class="quota-preview">' + quotaPreview(key) + '</div></div>';
+}
 function render() {
-  if (typing) return;
+  if (typing || submitting || ['target', 'ws', 'model', 'effort', 'mode'].includes(document.activeElement?.name)) { if (!submitting) updateQuotaPreview(); return; }
   if (!data) return;
   if (data.error) return ($app.innerHTML = '<div class="card err">' + esc(data.error) + '</div>');
+  const oldPanel = $app.querySelector('.quota-panel');
+  if (oldPanel) quotaExpanded = oldPanel.open;
+  const oldPreview = $app.querySelector('.quota-detail');
+  if (oldPreview) previewExpanded = oldPreview.open;
   const c = open && data.chats.find((x) => x.id === open);
   if (!c) {
     open = null;
     const spaces = data.workspaces || [];
     if (ws && !spaces.some((x) => x.id === ws)) ws = '';
     const tabs = spaces.length > 1 ? '<div class="tabs"><button class="tab' + (ws ? '' : ' on') + '" data-ws="">All</button>' + spaces.map((x) => '<button class="tab' + (ws === x.id ? ' on' : '') + '" data-ws="' + esc(x.id) + '">' + esc(x.name) + (x.waiting ? '<span class="dot"></span>' : '') + '</button>').join('') + '</div>' : '';
-    const pick = !ws && spaces.length > 1 ? '<select name="ws">' + spaces.map((x) => '<option value="' + esc(x.id) + '">' + esc(x.name) + '</option>').join('') + '</select>' : '';
-    const list = data.chats.filter((c) => !ws || c.workspace === ws).map((c) => '<div class="card" data-open="' + esc(c.id) + '"><div class="row"><span class="title">' + esc(c.title) + '</span>' + pill(c) + '</div><div class="meta">' + esc(c.agent) + (c.folder ? ' · ' + esc(c.folder) : '') + '</div>' + (c.last ? '<div class="last">' + esc(c.last) + '</div>' : '') + '</div>' + c.asks.map((a) => askCard(c, a)).join('')).join('');
-    $app.innerHTML = '<h1><img class="logo" src="/icon-192.png" alt="">Switchdesk<small>' + esc(data.computer) + '</small></h1>' + homeTip() + tabs + (list || '<div class="empty">No chats here yet.</div>') + '<form data-new="1">' + pick + '<textarea rows="1" placeholder="Start a new chat' + (ws ? ' in ' + esc((spaces.find((x) => x.id === ws) || {}).name) : '') + '…"></textarea><button class="primary">Send</button></form>';
+    if (!spaces.some((x) => x.id === newWorkspace)) newWorkspace = spaces[0]?.id || '';
+    const space = spaces.find((x) => x.id === (ws || newWorkspace));
+    const pick = !ws && spaces.length > 1 ? '<select name="ws" aria-label="Workspace">' + spaces.map((x) => '<option value="' + esc(x.id) + '"' + (x.id === newWorkspace ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select>' : '';
+    const list = data.chats.filter((c) => !ws || c.workspace === ws).map((c) => '<div class="card" data-open="' + esc(c.id) + '"><div class="row"><span class="title">' + esc(c.title) + '</span>' + pill(c) + '</div><div class="meta">' + esc(c.agent) + (c.account ? ' · ' + esc(c.account) : '') + (c.auto ? ' · Auto' : '') + (c.folder ? ' · ' + esc(c.folder) : '') + '</div>' + (c.last ? '<div class="last">' + esc(c.last) + '</div>' : '') + '</div>' + c.asks.map((a) => askCard(c, a)).join('')).join('');
+    $app.innerHTML = '<h1><img class="logo" src="/icon-192.png" alt="">Switchdesk<small>' + esc(data.computer) + '</small></h1>' + homeTip() + quotaPanel() + tabs + (list || '<div class="empty">No chats here yet.</div>') + '<form data-new="1" data-workspace="' + esc(space?.id || '') + '">' + composer('<div class="new-route">' + newTargetPicker(space) + '</div>', newTargets.get(space?.id) || space?.defaultTarget, 'Start a new chat' + (ws ? ' in ' + (spaces.find((x) => x.id === ws) || {}).name : '') + '…', pick) + '</form>';
+    updateTurnConfig();
     return;
   }
   const msgs = c.messages.map((m) => '<div class="msg ' + m.role + '">' + (m.role === 'agent' ? '<div class="who">' + esc(c.agent) + '</div>' : '') + esc(m.text) + '</div>').join('');
-  $app.innerHTML = '<h1><button class="back" data-back="1">‹ Chats</button><span class="title">' + esc(c.title) + '</span>' + pill(c) + '</h1><div class="meta">' + esc(c.agent) + (c.folder ? ' · ' + esc(c.folder) : '') + '</div>' + msgs + c.asks.map((a) => askCard(c, a)).join('') + '<form data-chat="' + esc(c.id) + '"><textarea rows="1" placeholder="' + (c.busy ? 'Queue a message…' : 'Message ' + esc(c.agent) + '…') + '"></textarea><button class="primary">Send</button></form>';
+  $app.innerHTML = '<h1><button class="back" data-back="1">‹ Chats</button><span class="title">' + esc(c.title) + '</span>' + pill(c) + '</h1><div class="meta">' + esc(c.agent) + (c.account ? ' · ' + esc(c.account) : '') + (c.auto ? ' · Auto' : '') + (c.folder ? ' · ' + esc(c.folder) : '') + '</div>' + msgs + c.asks.map((a) => askCard(c, a)).join('') + '<form data-chat="' + esc(c.id) + '">' + composer(targetPicker(c), selectedTargets.get(c.id) || c.target, c.busy ? 'Queue a message…' : 'Message ' + c.agent + '…') + '</form>';
+  updateTurnConfig();
   if (c.messages.length && !render.scrolled) (render.scrolled = true), window.scrollTo(0, document.body.scrollHeight);
 }
 // Until it's on the home screen: how to put it there.
@@ -204,27 +369,103 @@ async function refresh() {
 }
 document.addEventListener('focusin', (e) => { if (e.target.tagName === 'TEXTAREA') typing = true; });
 document.addEventListener('focusout', (e) => { if (e.target.tagName === 'TEXTAREA' && !e.target.value) typing = false; });
+document.addEventListener('change', (e) => {
+  const form = e.target.closest('form');
+  if (!form) return;
+  if (e.target.name === 'ws') {
+    newWorkspace = e.target.value;
+    form.dataset.workspace = newWorkspace;
+    form.querySelector('.new-route').innerHTML = newTargetPicker(data.workspaces.find((x) => x.id === newWorkspace));
+  }
+  if (e.target.name === 'target') {
+    if (form.dataset.new) newTargets.set(form.dataset.workspace, e.target.value);
+    else selectedTargets.set(form.dataset.chat, e.target.value);
+  }
+  if (e.target.name === 'mode') {
+    modeChoice = e.target.value;
+    e.target.dataset.mode = modeChoice;
+    try { localStorage.setItem('mode', modeChoice); } catch (e) {}
+  }
+  if (e.target.name === 'model' || e.target.name === 'effort') {
+    const { draftKey } = configContext(form);
+    const draft = configDrafts.get(draftKey) || {};
+    draft[e.target.name] = e.target.value;
+    if (e.target.name === 'model') draft.effort = '';
+    configDrafts.set(draftKey, draft);
+  }
+  if (['target', 'ws', 'model'].includes(e.target.name)) updateTurnConfig(form);
+  updateQuotaPreview();
+});
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-open],[data-back],[data-choice],[data-ws],[data-tip]');
   if (!t) return;
   if (t.dataset.tip) { try { localStorage.setItem('tip', 'no'); } catch (e) {} return render(); }
   if ('ws' in t.dataset) { ws = t.dataset.ws; try { localStorage.setItem('ws', ws); } catch (e) {} return render(); }
   if (t.dataset.open) { open = t.dataset.open; render.scrolled = false; return render(); }
-  if (t.dataset.back) { open = null; return render(); }
+  if (t.dataset.back) { open = null; typing = false; return render(); }
   if (t.dataset.choice) { t.disabled = true; const r = await api('/api/answer', { chat: t.dataset.chat, card: t.dataset.card, choice: t.dataset.choice }); if (r.error) alert(r.error); refresh(); }
 });
 document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target, box = f.querySelector('textarea'), text = box.value.trim();
   if (!text) return;
-  f.querySelector('button').disabled = true;
-  const sel = f.querySelector('select');
-  const r = f.dataset.new ? await api('/api/new', { text, workspace: sel ? sel.value : ws }) : await api('/api/send', { chat: f.dataset.chat, text });
-  typing = false;
-  if (r.error) alert(r.error);
-  if (r.chat) open = r.chat;
-  render.scrolled = false;
-  refresh();
+  if (submitting) return;
+  const btn = f.querySelector('button');
+  btn.disabled = true;
+  submitting = true;
+  const target = f.querySelector('[name="target"]');
+  const chosen = (f.dataset.new ? newTargets.get(f.dataset.workspace) : selectedTargets.get(f.dataset.chat)) || '';
+  if (chosen && (!target || target.disabled || target.value !== chosen)) {
+    alert('The selected account is not available right now. Choose an available account or use the desktop default.');
+    submitting = false;
+    btn.disabled = false;
+    return;
+  }
+  const context = configContext(f);
+  const draft = configDrafts.get(f.dataset.configDraftKey) || {};
+  if ((draft.model || draft.effort) && f.dataset.configDraftKey !== context.draftKey) {
+    alert('The selected account changed. Choose model and effort again.');
+    submitting = false;
+    btn.disabled = false;
+    typing = false;
+    render();
+    return;
+  }
+  const configArgs = {};
+  for (const name of ['model', 'effort']) {
+    if (!draft[name]) continue;
+    const select = f.querySelector('[name="' + name + '"]');
+    if (!select || select.disabled || select.value !== draft[name] || context.disabled) {
+      alert('The selected ' + name + ' is not available. Choose again when the chat is idle.');
+      submitting = false;
+      btn.disabled = false;
+      return;
+    }
+    configArgs[name] = draft[name].slice(2);
+    configArgs.configTarget = context.key;
+  }
+  try {
+    const mode = f.querySelector('[name="mode"]')?.value;
+    const r = f.dataset.new ? await api('/api/new', { text, workspace: f.dataset.workspace, target: chosen, ...(mode ? { mode } : {}), ...configArgs }) : await api('/api/send', { chat: f.dataset.chat, text, target: chosen, ...(mode ? { mode } : {}), ...configArgs });
+    if (r.error) { alert(r.error); typing = true; return; }
+    configDrafts.delete(context.draftKey);
+    if (f.dataset.chat) selectedTargets.delete(f.dataset.chat);
+    if (f.dataset.new) newTargets.delete(f.dataset.workspace);
+    if (r.chat) open = r.chat;
+    box.value = '';
+    box.blur();
+    if (target) target.blur();
+    document.activeElement?.blur();
+    typing = false;
+    render.scrolled = false;
+  } catch (e) {
+    typing = true;
+    alert("Couldn't send. Check Switchdesk before retrying.");
+  } finally {
+    submitting = false;
+    btn.disabled = false;
+    refresh();
+  }
 });
 refresh();
 // Only while it's on screen: a tab left open in the background doesn't keep asking.
@@ -232,4 +473,4 @@ setInterval(() => !document.hidden && refresh(), 3000);
 document.addEventListener('visibilitychange', () => !document.hidden && refresh());
 </script></body></html>`;
 
-module.exports = { createPhoneServer, addresses };
+module.exports = { createPhoneServer, addresses, planLimits };

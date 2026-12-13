@@ -274,10 +274,23 @@ async function ask(bin, extraEnv, fn) {
 }
 
 // The models this Codex offers: [{ id, label }].
-function codexModels(bin) {
-  return ask(bin, {}, async (rpc) => {
-    const r = await rpc.request('model/list', {}, 20000);
-    return (r.data || []).filter((m) => !m.hidden).map((m) => ({ id: m.model || m.id, label: m.displayName || m.id, isDefault: !!m.isDefault }));
+function codexModels(bin, extraEnv = {}) {
+  return ask(bin, extraEnv, async (rpc) => {
+    const models = [];
+    let cursor = null;
+    const seen = new Set();
+    do {
+      const r = await rpc.request('model/list', cursor ? { cursor } : {}, 20000);
+      for (const m of r.data || []) {
+        if (m.hidden || !(m.model || m.id)) continue;
+        models.push({ id: m.model || m.id, label: m.displayName || m.id, isDefault: !!m.isDefault,
+          efforts: Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts.map((x) => x.reasoningEffort).filter((x) => typeof x === 'string') : null });
+      }
+      cursor = r.nextCursor;
+      if (seen.has(cursor)) break;
+      seen.add(cursor);
+    } while (cursor && seen.size < 10);
+    return models;
   });
 }
 
