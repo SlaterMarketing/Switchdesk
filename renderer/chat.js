@@ -1627,7 +1627,7 @@ function buildPrompt(text) {
   return `${ctx}\n\n${text}`;
 }
 
-async function send(textOverride, modeOverride, display, target, { steer: steerOk = false, turnConfig } = {}) {
+async function send(textOverride, modeOverride, display, target, { steer: steerOk = false, turnConfig, imagesOverride } = {}) {
   const chat = target || activeChat();
   if (!chat) return;
   if (agentOf(chat) === 'claude') {
@@ -1639,7 +1639,7 @@ async function send(textOverride, modeOverride, display, target, { steer: steerO
   if (chat.making) return toast('Still making the copy. One moment.');
   const input = $('#input');
   const text = (textOverride ?? input.value).trim();
-  const images = textOverride ? [] : state.chips.filter((c) => c.kind === 'image');
+  const images = imagesOverride ?? (textOverride ? [] : state.chips.filter((c) => c.kind === 'image'));
   // Enter with an empty box while Claude works: send the next queued message right away.
   if (!text && !images.length && chat.busy && chat.queue.length) return sendNow(chat, 0);
   if (!text && !images.length) return;
@@ -2051,7 +2051,9 @@ function wireImageInput() {
     return { images: all.filter((f) => IMAGE_TYPES.has(f.type)), docs: all.filter((f) => !IMAGE_TYPES.has(f.type)).map((f) => desk.pathForFile(f)).filter(Boolean) };
   };
   input.addEventListener('paste', (e) => {
-    const { images, docs } = split(e.clipboardData?.files);
+    const clipboard = e.clipboardData;
+    const files = clipboard?.files?.length ? clipboard.files : [...(clipboard?.items || [])].filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter(Boolean);
+    const { images, docs } = split(files);
     if (!images.length && !docs.length) return;
     e.preventDefault();
     images.forEach(addImageFile);

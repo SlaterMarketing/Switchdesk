@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { createUploads } = require('./phone-uploads');
 
 // The addresses a phone can reach this computer at: private networks, and Tailscale's 100.64/10.
 function addresses() {
@@ -60,6 +61,7 @@ const cookieOf = (req) => (/(?:^|;\s*)sd=([^;]+)/.exec(req.headers.cookie || '')
 
 // ask(what, args) answers from the windows: 'state', 'send' { chat, text }, 'answer' { chat, card, choice }, 'new' { text }.
 function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0' }) {
+  const uploads = createUploads();
   let pair = null; // { code, until, tries }
   const signInCookie = `sd=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`;
   const server = http.createServer((req, res) => {
@@ -99,6 +101,13 @@ function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0' }) {
     if (!signedIn) return json(403, { error: 'Scan the QR code in Switchdesk again.' });
     // Only the page itself may make changes (a header another site's form can't send).
     if (req.method === 'POST' && req.headers['x-switchdesk'] !== '1') return json(403, { error: 'Not allowed.' });
+    if (req.method === 'POST' && url.pathname === '/api/upload') {
+      uploads.upload(req, req.headers['x-file-name']).then((result) => json(200, result), (e) => {
+        if (!res.destroyed) json(e.status || 400, { error: String(e.message || e) });
+        req.resume();
+      });
+      return;
+    }
     let body = '';
     req.on('data', (c) => {
       body += c;
@@ -108,15 +117,17 @@ function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0' }) {
       try {
         const args = body ? JSON.parse(body) : {};
         if (req.method === 'GET' && url.pathname === '/api/state') return json(200, await ask('state'));
-        if (req.method === 'POST' && url.pathname === '/api/send') return json(200, await ask('send', { chat: String(args.chat || ''), text: String(args.text || '').slice(0, 20000), target: String(args.target || '').slice(0, 128), ...phoneConfigArgs(args) }));
-        if (req.method === 'POST' && url.pathname === '/api/new') return json(200, await ask('new', { text: String(args.text || '').slice(0, 20000), workspace: String(args.workspace || ''), target: String(args.target || '').slice(0, 128), ...phoneConfigArgs(args) }));
+        if (req.method === 'POST' && url.pathname === '/api/send') return json(200, await uploads.withAttachments(args.attachmentIds, (extra) => ask('send', { chat: String(args.chat || ''), text: String(args.text || '').slice(0, 20000), target: String(args.target || '').slice(0, 128), ...phoneConfigArgs(args), ...extra })));
+        if (req.method === 'POST' && url.pathname === '/api/new') return json(200, await uploads.withAttachments(args.attachmentIds, (extra) => ask('new', { text: String(args.text || '').slice(0, 20000), workspace: String(args.workspace || ''), target: String(args.target || '').slice(0, 128), ...phoneConfigArgs(args), ...extra })));
         if (req.method === 'POST' && url.pathname === '/api/answer') return json(200, await ask('answer', { chat: String(args.chat || ''), card: String(args.card || ''), choice: String(args.choice || ''), text: String(args.text || '').slice(0, 4000) }));
+        if (req.method === 'POST' && url.pathname === '/api/discard-uploads') { uploads.discard(args.attachmentIds); return json(200, { ok: true }); }
         json(404, { error: 'Not found.' });
       } catch (e) {
-        json(500, { error: String(e.message || e) });
+        json(e.status || 500, { error: String(e.message || e) });
       }
     });
   });
+  server.once('close', uploads.close);
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () =>
@@ -204,6 +215,7 @@ form{position:sticky;bottom:0;background:var(--bg);padding:6px 0 max(6px,env(saf
 
 .quota-preview details{border:0;margin-top:3px;padding:0 2px}.quota-preview summary{list-style:none;display:flex;justify-content:flex-end;align-items:center;gap:10px;min-height:28px;line-height:1.3;position:relative;padding-right:30px}.quota-preview summary::-webkit-details-marker{display:none}.usage-summary-head{display:none}.usage-mini{display:grid;grid-template-columns:auto clamp(34px,12vw,68px) auto auto;gap:4px;align-items:center;font-size:11px;color:var(--dim)}.usage-mini-left{font-size:10px;white-space:nowrap;color:var(--dim)}@media(max-width:359px){.usage-mini + .usage-mini .usage-mini-left{display:none}}.usage-mini strong{font-weight:500;color:var(--text);font-variant-numeric:tabular-nums}.usage-mini-track{height:4px;border-radius:999px;background:var(--line);overflow:hidden}.usage-mini-fill{height:100%;background:var(--good);border-radius:999px}.usage-mini-fill.mid{background:var(--warn)}.usage-mini-fill.high{background:var(--bad)}.quota-detail summary:after{content:'⌄';position:absolute;right:0;top:0;width:28px;height:28px;display:grid;place-items:center}.quota-detail[open]{position:relative}.quota-detail[open] summary{position:absolute;top:0;right:0;width:28px;min-height:28px;padding:0;display:grid;place-items:center}.quota-detail[open] summary .usage-mini{display:none}.quota-detail[open] summary:after{content:'⌃';position:static;width:auto;height:auto}.quota-detail[open] .quota-account{padding-top:2px}.quota-detail[open] .quota-account .quota-name{padding-right:30px}
 @media(min-width:600px){#app{max-width:760px;margin:0 auto}.composer{border-radius:20px;padding:14px 14px 10px 16px;box-shadow:0 8px 28px rgba(0,0,0,.07)}.composer textarea{font-size:15px;line-height:1.55;min-height:48px;padding:8px 4px 4px}.composer-tools{grid-template-columns:minmax(0,auto) auto minmax(0,1fr) auto 40px;grid-template-areas:'left mode . config send';gap:8px;margin-top:8px}.composer-left{gap:8px}.composer .mode-pill{padding:4px 10px;font-weight:500}.composer .turn-config{width:auto;display:flex;flex-wrap:wrap;align-items:center;gap:0 2px}.composer .turn-config select{width:auto;max-width:190px;field-sizing:content}.composer .turn-config .config-note{flex-basis:100%}.composer .send{width:36px;height:36px;min-height:36px}}
+.phone-attach{min-height:36px;width:36px;padding:0;display:grid;place-items:center;color:var(--dim);border:0;background:transparent;flex:none}.phone-attach svg{width:18px;height:18px}.phone-files{display:flex;flex-wrap:wrap;gap:6px;width:100%;min-width:0}.phone-files:empty{display:none}.phone-file{display:flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:8px;padding:4px 6px;font-size:12px;max-width:100%;min-width:0;color:var(--dim)}.phone-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.phone-file button{border:0;background:none;color:inherit;min-height:28px;padding:0 6px}.phone-upload-status{font-size:12px;color:var(--dim)}.phone-upload-status:empty{display:none}.phone-file-input{display:none}
 </style></head><body>
 <div id="app"><div class="empty">Loading…</div></div>
 <script>
@@ -224,6 +236,103 @@ try { ws = localStorage.getItem('ws') || ''; } catch (e) {}
 const $app = document.getElementById('app');
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const api = (path, body) => fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-switchdesk': '1' }, body: JSON.stringify(body) } : {}).then((r) => r.json());
+
+const fileDrafts = new Map();
+let uploading = false, picking = false;
+const workspaceFor = (f) => f.dataset.workspace || f.querySelector('[name="ws"]')?.value || ws || data?.workspaces?.[0]?.id || '';
+const fileKey = (f) => f.dataset.chat ? 'chat:' + f.dataset.chat : 'new:' + workspaceFor(f);
+const draftFiles = (f) => fileDrafts.get(fileKey(f)) || [];
+function attachFields() {
+  return '<input type="file" class="phone-file-input" multiple><div class="phone-files"></div><div class="phone-upload-status" role="status" aria-live="polite"></div>';
+}
+function attachButton() {
+  return '<button type="button" class="phone-attach" data-phone-attach aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>';
+}
+function showFiles(f) {
+  const host = f?.querySelector('.phone-files');
+  if (!host) return;
+  host.innerHTML = draftFiles(f).map((file, i) => '<div class="phone-file"><span>' + esc(file.name) + '</span><button type="button" data-phone-remove="' + i + '" aria-label="Remove ' + esc(file.name) + '">×</button></div>').join('');
+}
+function addFiles(f, files) {
+  if (uploading || !files.length) return;
+  fileDrafts.set(fileKey(f), draftFiles(f).concat(files));
+  showFiles(f);
+}
+function clipboardFiles(data) {
+  const files = Array.from(data?.files || []);
+  return files.length ? files : Array.from(data?.items || []).filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter(Boolean);
+}
+document.addEventListener('paste', (e) => {
+  const f = e.target.closest('form');
+  if (!f || !f.querySelector('.phone-file-input') || uploading) return;
+  const files = clipboardFiles(e.clipboardData);
+  if (!files.length) return;
+  e.preventDefault();
+  addFiles(f, files);
+});
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-phone-attach],[data-phone-remove]');
+  if (!t || uploading) return;
+  const f = t.closest('form');
+  if (t.hasAttribute('data-phone-attach')) {
+    picking = true;
+    f.querySelector('.phone-file-input').click();
+  } else {
+    const files = draftFiles(f).slice();
+    files.splice(Number(t.dataset.phoneRemove), 1);
+    if (files.length) fileDrafts.set(fileKey(f), files); else fileDrafts.delete(fileKey(f));
+    showFiles(f);
+  }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.matches('.phone-file-input')) {
+    picking = false;
+    addFiles(e.target.closest('form'), Array.from(e.target.files));
+    e.target.value = '';
+  } else if (e.target.name === 'ws') { newWorkspace = e.target.value; showFiles(e.target.closest('form')); }
+});
+document.addEventListener('cancel', (e) => { if (e.target.matches('.phone-file-input')) picking = false; }, true);
+window.addEventListener('focus', () => { if (picking) setTimeout(() => { picking = false; }, 500); });
+function uploadFile(file, progress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload');
+    xhr.setRequestHeader('x-switchdesk', '1');
+    xhr.setRequestHeader('x-file-name', encodeURIComponent(file.name || 'attachment'));
+    xhr.setRequestHeader('content-type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) progress(Math.round(e.loaded / e.total * 100)); };
+    xhr.onload = () => {
+      let result;
+      try { result = JSON.parse(xhr.responseText); } catch { return reject(new Error('Invalid upload response.')); }
+      if (xhr.status !== 200 || !result.id) return reject(new Error(result.error || 'Upload failed.'));
+      resolve(result.id);
+    };
+    xhr.onerror = xhr.onabort = xhr.ontimeout = () => reject(new Error('Upload interrupted.'));
+    xhr.send(file);
+  });
+}
+async function sendWithFiles(f, url, payload) {
+  const files = draftFiles(f), key = fileKey(f), ids = [];
+  const status = f.querySelector('.phone-upload-status');
+  uploading = true;
+  const controls = Array.from(f.querySelectorAll('select,button,textarea')).filter((el) => !el.disabled);
+  controls.forEach((el) => el.disabled = true);
+  try {
+    for (const file of files) {
+      status.textContent = 'Uploading ' + file.name + ' (' + (ids.length + 1) + '/' + files.length + ')';
+      ids.push(await uploadFile(file, (pct) => { status.textContent = 'Uploading ' + file.name + ' · ' + pct + '%'; }));
+    }
+    if (ids.length) status.textContent = 'Sending attachments…';
+    const result = await api(url, ids.length ? { ...payload, attachmentIds: ids } : payload);
+    if (!result.error) { fileDrafts.delete(key); showFiles(f); }
+    return result;
+  } finally {
+    if (ids.length) api('/api/discard-uploads', { attachmentIds: ids }).catch(() => {});
+    uploading = false;
+    status.textContent = '';
+    controls.forEach((el) => el.disabled = false);
+  }
+}
 const pill = (c) => c.waiting ? '<span class="pill waiting">Needs you</span>' : c.busy ? '<span class="pill working">Working</span>' : '<span class="pill done">Done</span>';
 function askCard(c, a) {
   const btns = a.choices.map((x, i) => '<button data-chat="' + esc(c.id) + '" data-card="' + esc(a.id) + '" data-choice="' + esc(x.id) + '" class="' + (i === 0 ? 'primary' : x.id === 'deny' ? 'danger' : '') + '">' + esc(x.label) + '</button>').join('');
@@ -373,10 +482,10 @@ function chooseMode(wrap, id) {
   closeModeMenu();
 }
 function composer(target, key, placeholder, workspace = '') {
-  return '<div class="composer">' + (workspace ? '<div class="composer-workspace">' + workspace + '</div>' : '') + '<textarea rows="1" aria-label="Message" placeholder="' + esc(placeholder) + '"></textarea><div class="composer-tools"><div class="composer-left"><div class="composer-target">' + target + '</div></div>' + modePicker() + '<div class="turn-config"></div><button type="submit" class="primary send" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div><div class="quota-preview">' + quotaPreview(key) + '</div></div>';
+  return '<div class="composer">' + (workspace ? '<div class="composer-workspace">' + workspace + '</div>' : '') + attachFields() + '<textarea rows="1" aria-label="Message" placeholder="' + esc(placeholder) + '"></textarea><div class="composer-tools"><div class="composer-left">' + attachButton() + '<div class="composer-target">' + target + '</div></div>' + modePicker() + '<div class="turn-config"></div><button type="submit" class="primary send" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div><div class="quota-preview">' + quotaPreview(key) + '</div></div>';
 }
 function render() {
-  if (typing || submitting || modeOpen || ['target', 'ws', 'model', 'effort', 'mode'].includes(document.activeElement?.name)) { if (!submitting) updateQuotaPreview(); return; }
+  if (typing || submitting || uploading || picking || modeOpen || ['target', 'ws', 'model', 'effort', 'mode'].includes(document.activeElement?.name)) { if (!submitting && !uploading && !picking) updateQuotaPreview(); return; }
   if (!data) return;
   if (data.error) return ($app.innerHTML = '<div class="card err">' + esc(data.error) + '</div>');
   const oldPanel = $app.querySelector('.quota-panel');
@@ -395,11 +504,13 @@ function render() {
     const list = data.chats.filter((c) => !ws || c.workspace === ws).map((c) => '<div class="card" data-open="' + esc(c.id) + '"><div class="row"><span class="title">' + esc(c.title) + '</span>' + pill(c) + '</div><div class="meta">' + esc(c.agent) + (c.account ? ' · ' + esc(c.account) : '') + (c.auto ? ' · Auto' : '') + (c.folder ? ' · ' + esc(c.folder) : '') + '</div>' + (c.last ? '<div class="last">' + esc(c.last) + '</div>' : '') + '</div>' + c.asks.map((a) => askCard(c, a)).join('')).join('');
     $app.innerHTML = '<h1><img class="logo" src="/icon-192.png" alt="">Switchdesk<small>' + esc(data.computer) + '</small></h1>' + homeTip() + quotaPanel() + tabs + (list || '<div class="empty">No chats here yet.</div>') + '<form data-new="1" data-workspace="' + esc(space?.id || '') + '">' + composer('<div class="new-route">' + newTargetPicker(space) + '</div>', newTargets.get(space?.id) || space?.defaultTarget, 'Start a new chat' + (ws ? ' in ' + (spaces.find((x) => x.id === ws) || {}).name : '') + '…', pick) + '</form>';
     updateTurnConfig();
+    showFiles($app.querySelector('form'));
     return;
   }
   const msgs = c.messages.map((m) => '<div class="msg ' + m.role + '">' + (m.role === 'agent' ? '<div class="who">' + esc(c.agent) + '</div>' : '') + esc(m.text) + '</div>').join('');
   $app.innerHTML = '<h1><button class="back" data-back="1">‹ Chats</button><span class="title">' + esc(c.title) + '</span>' + pill(c) + '</h1><div class="meta">' + esc(c.agent) + (c.account ? ' · ' + esc(c.account) : '') + (c.auto ? ' · Auto' : '') + (c.folder ? ' · ' + esc(c.folder) : '') + '</div>' + msgs + c.asks.map((a) => askCard(c, a)).join('') + '<form data-chat="' + esc(c.id) + '">' + composer(targetPicker(c), selectedTargets.get(c.id) || c.target, c.busy ? 'Queue a message…' : 'Message ' + c.agent + '…') + '</form>';
   updateTurnConfig();
+  showFiles($app.querySelector('form'));
   if (c.messages.length && !render.scrolled) (render.scrolled = true), window.scrollTo(0, document.body.scrollHeight);
 }
 // Until it's on the home screen: how to put it there.
@@ -442,7 +553,7 @@ document.addEventListener('change', (e) => {
 });
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-open],[data-back],[data-choice],[data-ws],[data-tip]');
-  if (!t) return;
+  if (!t || uploading) return;
   if (t.dataset.tip) { try { localStorage.setItem('tip', 'no'); } catch (e) {} return render(); }
   if ('ws' in t.dataset) { ws = t.dataset.ws; try { localStorage.setItem('ws', ws); } catch (e) {} return render(); }
   if (t.dataset.open) { open = t.dataset.open; render.scrolled = false; return render(); }
@@ -466,9 +577,9 @@ window.addEventListener('resize', closeModeMenu);
 document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target, box = f.querySelector('textarea'), text = box.value.trim();
-  if (!text) return;
-  if (submitting) return;
-  const btn = f.querySelector('button');
+  if (submitting || uploading) return;
+  if (!text && !draftFiles(f).length) return;
+  const btn = f.querySelector('.send');
   btn.disabled = true;
   submitting = true;
   const target = f.querySelector('[name="target"]');
@@ -504,7 +615,8 @@ document.addEventListener('submit', async (e) => {
   }
   try {
     const mode = f.querySelector('[name="mode"]')?.value;
-    const r = f.dataset.new ? await api('/api/new', { text, workspace: f.dataset.workspace, target: chosen, ...(mode ? { mode } : {}), ...configArgs }) : await api('/api/send', { chat: f.dataset.chat, text, target: chosen, ...(mode ? { mode } : {}), ...configArgs });
+    const payload = { text, target: chosen, ...(mode ? { mode } : {}), ...configArgs };
+    const r = f.dataset.new ? await sendWithFiles(f, '/api/new', { ...payload, workspace: workspaceFor(f) }) : await sendWithFiles(f, '/api/send', { ...payload, chat: f.dataset.chat });
     if (r.error) { alert(r.error); typing = true; return; }
     configDrafts.delete(context.draftKey);
     if (f.dataset.chat) selectedTargets.delete(f.dataset.chat);
@@ -518,7 +630,7 @@ document.addEventListener('submit', async (e) => {
     render.scrolled = false;
   } catch (e) {
     typing = true;
-    alert("Couldn't send. Check Switchdesk before retrying.");
+    alert(String(e.message || e));
   } finally {
     submitting = false;
     btn.disabled = false;

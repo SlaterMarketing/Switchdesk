@@ -231,7 +231,7 @@ async function phoneAsk(what, args = {}) {
   }
   if (what === 'new') {
     const requested = wins.find((c) => String(c.id) === String(args.workspace));
-    if ((args.target || args.configTarget) && !requested) return { error: 'That workspace was closed. Refresh and try again.' };
+    if (!requested && (args.target || args.configTarget || (args.attachments?.length && args.workspace))) return { error: 'That workspace was closed. Refresh and try again.' };
     const focused = requested || ctxOfWindow(BrowserWindow.getFocusedWindow()) || wins[0];
     const r = await askWindow(focused, 'new', args);
     return r.chat ? { chat: `${focused.id}:${r.chat}` } : r;
