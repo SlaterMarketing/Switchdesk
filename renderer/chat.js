@@ -559,8 +559,10 @@ function renderPast(chat, msgs) {
   const tools = new Map();
   for (const m of msgs) {
     if (m.uuid) chat.lastReply = m.uuid;
-    if (m.role === 'user') appendChat(m.steered ? steerBubble(m.text, [], true) : userBubble(chat, [m.text], { text: m.text, after: m.after || null, turnId: null }), chat);
-    else if (m.role === 'assistant') {
+    if (m.role === 'user') {
+      const images = m.images && m.images.length ? h('div', { class: 'msg-images' }, ...m.images.map((im) => h('img', { src: `data:${im.mediaType};base64,${im.data}` }))) : null;
+      appendChat(m.steered ? steerBubble(m.text, m.images, true) : userBubble(chat, [m.text || null, images], { text: m.text, after: m.after || null, turnId: null }), chat);
+    } else if (m.role === 'assistant') {
       const el = h('div', { class: 'msg-text' });
       renderMarkdown(el, m.text);
       appendChat(el, chat);

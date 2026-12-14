@@ -742,6 +742,12 @@ function textOf(content) {
   return '';
 }
 
+// The pictures in a sent message, kept so a reopened chat shows them again.
+function imagesOf(content) {
+  if (!Array.isArray(content)) return [];
+  return content.filter((b) => b.type === 'image' && b.source && b.source.data).map((b) => ({ mediaType: b.source.media_type || 'image/png', data: b.source.data }));
+}
+
 // Past chats in the open folder, from every account. A conversation that moved between accounts
 // has a copy under each; the newest one is listed.
 async function listSessions(ctx) {
@@ -841,11 +847,14 @@ async function loadSession(ctx, id, cwd, account) {
         );
       }
       const t = textOf(ev.message?.content).trim();
-      if (t && !t.startsWith('<')) messages.push({ role: 'user', text: t.replace(/^\[Ask mode:[^\]]*\]\s*/, ''), after: lastReply });
+      const images = imagesOf(ev.message?.content);
+      if (images.length || (t && !t.startsWith('<')))
+        messages.push({ role: 'user', text: t.startsWith('<') ? '' : t.replace(/^\[Ask mode:[^\]]*\]\s*/, ''), images, after: lastReply });
     } else if (ev.type === 'attachment' && ev.attachment && ev.attachment.type === 'queued_command') {
       // A message sent mid-turn (steering) that Claude took in between its steps.
       const t = textOf(ev.attachment.prompt).trim();
-      if (t && !t.startsWith('<')) messages.push({ role: 'user', text: t, after: lastReply, steered: true });
+      const images = imagesOf(ev.attachment.prompt);
+      if (images.length || (t && !t.startsWith('<'))) messages.push({ role: 'user', text: t.startsWith('<') ? '' : t, images, after: lastReply, steered: true });
     } else if (ev.type === 'assistant') {
       if (ev.uuid) lastReply = ev.uuid;
       for (const b of ev.message?.content || []) {

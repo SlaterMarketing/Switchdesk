@@ -626,11 +626,23 @@ test('Desk, like Claude\'s app: live previews, Copy and Retry, and chats you can
             content: [{ type: 'tool_result', tool_use_id: 'toolu_shot', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: fs.readFileSync(shot).toString('base64') } }] }],
           },
         },
+        {
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'look at the page' },
+              { type: 'image', source: { type: 'base64', media_type: 'image/png', data: fs.readFileSync(shot).toString('base64') } },
+            ],
+          },
+        },
       ].map((e) => JSON.stringify(e)).join('\n') + '\n'
     );
     await w.evaluate(() => closeChatTab(activeChat().id));
     await w.evaluate((sid) => openSession({ id: sid, title: 'Page and facts' }), id);
     await w.waitForSelector('.messages-pane:not(.hidden) .tool .out img[src^="data:image/png"]');
+    // A picture you attached comes back with its message, below the text.
+    await w.waitForSelector('.messages-pane:not(.hidden) .msg-user .msg-images img[src^="data:image/png"]');
     assert.deepEqual(errors, []);
   } finally {
     await app.close().catch(() => {});
