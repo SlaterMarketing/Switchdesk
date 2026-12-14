@@ -691,6 +691,23 @@ function renderMarkdown(el, text) {
       code.addEventListener('click', () => openFile(rel, m[2] ? Number(m[2]) : undefined));
     }
   }
+  // Links and pictures to files on this computer open in Switchdesk instead of navigating the
+  // window to an app:// address that doesn't exist.
+  for (const a of el.querySelectorAll('a[href]')) {
+    const href = a.getAttribute('href');
+    const p = localFilePath(href) || workspaceRel(href);
+    if (!p) continue;
+    a.classList.add('file-link');
+    a.addEventListener('click', (e) => (e.preventDefault(), openLocalFile(p)));
+  }
+  for (const img of el.querySelectorAll('img[src]')) {
+    const src = img.getAttribute('src');
+    const p = localFilePath(src) || workspaceRel(src);
+    if (!p) continue;
+    const abs = isAbsPath(p) ? p : toAbs(p);
+    img.alt = img.alt || abs.split(/[\\/]/).pop();
+    desk.loadImage(abs).then((r) => r && (img.src = `data:${r.mediaType};base64,${r.data}`), () => {});
+  }
 }
 
 function toRel(p) {
@@ -700,6 +717,70 @@ function toRel(p) {
   const folders = [{ key: '', dir: state.folder.root }, ...(state.folder.extra || [])].map((f) => ({ key: f.key, dir: f.dir.replace(/\\/g, '/') })).sort((a, b) => b.dir.length - a.dir.length);
   for (const f of folders) if (p.startsWith(f.dir + '/')) return (f.key ? f.key + '/' : '') + p.slice(f.dir.length + 1);
   return p.replace(/^\.\//, '');
+}
+
+// A link or picture that points at this computer rather than the web. Markdown keeps the path it
+// was written with (`/Users/…`, `file:///…`, `~/…`); loaded as-is from the page it resolves against
+// app:// and goes nowhere.
+function localFilePath(src) {
+  src = String(src || '').trim();
+  if (!src || /^(data:|blob:|https?:|mailto:|#)/i.test(src)) return null;
+  if (/^file:/i.test(src)) {
+    try {
+      src = decodeURIComponent(new URL(src).pathname);
+    } catch {
+      return null;
+    }
+    if (/^\/[A-Za-z]:\//.test(src)) src = src.slice(1); // file:///C:/… on Windows
+  } else if (!src.startsWith('/') && !src.startsWith('~/') && !/^[A-Za-z]:[\\/]/.test(src)) return null;
+  return src.replace(/[?#].*$/, '');
+}
+
+// A reply can also name a project file the way the tree does (`site/card.html`, `./shot.png`).
+// Returns it only when it really is one, so web addresses and anchors are left to the browser.
+function workspaceRel(src) {
+  if (!state.folder || !src || src.startsWith('#') || src.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(src)) return null;
+  try {
+    src = decodeURIComponent(src);
+  } catch {
+    /* keep it as written */
+  }
+  const parts = [];
+  for (const seg of src.replace(/[?#].*$/, '').replace(/\\/g, '/').split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(seg);
+  }
+  const rel = parts.join('/');
+  // A file the tree knows, or a path that clearly names one (`shot.png`) even before the watcher
+  // has caught up with a file the agent just made.
+  return rel && (state.fileSet.has(rel) || /\.[^/]+$/.test(rel)) ? rel : null;
+}
+
+// The absolute path of a file in the tree, extra folders included.
+function toAbs(rel) {
+  const key = rel.split('/')[0];
+  const extra = (state.folder.extra || []).find((f) => f.key === key);
+  const dir = extra ? extra.dir : state.folder.root;
+  return dir.replace(/\\/g, '/') + '/' + (extra ? rel.slice(key.length + 1) : rel);
+}
+
+const isAbsPath = (p) => p.startsWith('/') || p.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(p);
+
+// A file an agent linked to: the Desk panel beside the chat in Desk, an editor tab in Code, its own
+// app when it's outside the folder.
+function openLocalFile(p) {
+  const rel = isAbsPath(p) ? toRel(p) : p;
+  // `toRel` maps a path inside the folder to its tree name; anything still absolute is elsewhere.
+  if (rel && (state.fileSet.has(rel) || !isAbsPath(rel))) {
+    const chat = activeChat();
+    if (chat && document.body.classList.contains('desk')) return showMade(chat, { rel, external: false, made: true, at: Date.now() });
+    return openFile(rel);
+  }
+  if (!isAbsPath(p)) return toast(`Couldn't find ${p} in this folder.`);
+  return desk.openPath(p).catch((e) => toast(`Couldn't open ${p}: ${e.message || e}`));
 }
 
 
@@ -868,6 +949,20 @@ function modal(content, { onClose } = {}) {
   $('#modal-root').append(backdrop);
   return close;
 }
+
+// A picture in the chat (a message, a tool's screenshot, a chip) opens full size when clicked.
+const ZOOMABLE = '.msg-images img, .msg-text img, .chip.image img, .out-image, .nb-out.image';
+document.addEventListener(
+  'click',
+  (e) => {
+    const img = e.target.closest && e.target.closest(ZOOMABLE);
+    if (!img || !img.getAttribute('src')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    modal([h('img', { class: 'zoom', src: img.currentSrc || img.src, alt: img.alt || '' })]);
+  },
+  true
+);
 
 function quickOpen() {
   if (!state.folder) return;

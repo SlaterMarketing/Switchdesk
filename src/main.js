@@ -742,6 +742,12 @@ function textOf(content) {
   return '';
 }
 
+// The pictures in a sent message, kept so a reopened chat shows them again.
+function imagesOf(content) {
+  if (!Array.isArray(content)) return [];
+  return content.filter((b) => b.type === 'image' && b.source && b.source.data).map((b) => ({ mediaType: b.source.media_type || 'image/png', data: b.source.data }));
+}
+
 // Past chats in the open folder, from every account. A conversation that moved between accounts
 // has a copy under each; the newest one is listed.
 async function listSessions(ctx) {
@@ -829,15 +835,26 @@ async function loadSession(ctx, id, cwd, account) {
     }
     if (ev.isSidechain || ev.isMeta) continue;
     if (ev.type === 'user') {
-      // A subagent's tool result names its own transcript, which its row opens.
-      const agentId = ev.toolUseResult && ev.toolUseResult.agentId;
-      if (agentId) for (const b of ev.message?.content || []) if (b.type === 'tool_result') messages.push({ role: 'tool-result', id: b.tool_use_id, agentId, text: ev.toolUseResult.isAsync ? '' : textOf(b.content) });
+      // A subagent's tool result names its own transcript, which its row opens. Every other result
+      // goes back to its tool row, pictures included, so a reopened chat looks like the live one.
+      for (const b of ev.message?.content || []) {
+        if (b.type !== 'tool_result') continue;
+        const agentId = ev.toolUseResult && ev.toolUseResult.agentId;
+        messages.push(
+          agentId
+            ? { role: 'tool-result', id: b.tool_use_id, agentId, text: ev.toolUseResult.isAsync ? '' : textOf(b.content) }
+            : { role: 'tool-result', id: b.tool_use_id, content: b.content, result: ev.toolUseResult, isError: !!b.is_error }
+        );
+      }
       const t = textOf(ev.message?.content).trim();
-      if (t && !t.startsWith('<')) messages.push({ role: 'user', text: t.replace(/^\[Ask mode:[^\]]*\]\s*/, ''), after: lastReply });
+      const images = imagesOf(ev.message?.content);
+      if (images.length || (t && !t.startsWith('<')))
+        messages.push({ role: 'user', text: t.startsWith('<') ? '' : t.replace(/^\[Ask mode:[^\]]*\]\s*/, ''), images, after: lastReply });
     } else if (ev.type === 'attachment' && ev.attachment && ev.attachment.type === 'queued_command') {
       // A message sent mid-turn (steering) that Claude took in between its steps.
       const t = textOf(ev.attachment.prompt).trim();
-      if (t && !t.startsWith('<')) messages.push({ role: 'user', text: t, after: lastReply, steered: true });
+      const images = imagesOf(ev.attachment.prompt);
+      if (images.length || (t && !t.startsWith('<'))) messages.push({ role: 'user', text: t.startsWith('<') ? '' : t, images, after: lastReply, steered: true });
     } else if (ev.type === 'assistant') {
       if (ev.uuid) lastReply = ev.uuid;
       for (const b of ev.message?.content || []) {
@@ -1372,6 +1389,8 @@ function registerIpc() {
     'file:url': null,
     'file:preview': null,
     'file:open-default': null,
+    'path:image': notOverSsh('Reading a linked picture'),
+    'path:open': notOverSsh('Opening a linked file'),
     'sessions:list': [],
     'sessions:load': [],
     'sessions:subagent': [],
@@ -1822,6 +1841,25 @@ function registerIpc() {
   });
   handle('file:open-default', async (ctx, rel) => {
     const err = await shell.openPath(resolveInWorkspace(ctx, rel));
+    if (err) throw new Error(err);
+  });
+
+  // A path an agent linked to in a reply: a screenshot it took, a page it exported. The page has no
+  // way to load a file outside its own app:// address, so a picture comes back as data and anything
+  // else opens in its own app.
+  const linkedPath = (p) => {
+    p = String(p || '');
+    if (p === '~' || p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
+    if (!path.isAbsolute(p)) throw new Error('Not a file path.');
+    return path.normalize(p);
+  };
+  handle('path:image', async (ctx, p) => {
+    const r = await extract(linkedPath(p));
+    if (r.kind !== 'image') throw new Error('That file is not an image.');
+    return { mediaType: r.mediaType, data: r.data };
+  });
+  handle('path:open', async (ctx, p) => {
+    const err = await shell.openPath(linkedPath(p));
     if (err) throw new Error(err);
   });
 
@@ -2483,11 +2521,11 @@ function createWindow(start) {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // The window is the app itself: a link never takes it somewhere else. A local path written in a
+  // reply (`/Users/…/page.html`) would otherwise land on a blank page under app://.
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('app://')) {
-      e.preventDefault();
-      if (/^https?:/.test(url)) shell.openExternal(url);
-    }
+    e.preventDefault();
+    if (/^https?:/.test(url)) shell.openExternal(url);
   });
   win.on('closed', () => {
     closeWindowChats(ctx);

@@ -556,18 +556,26 @@ function renderHistory(list, rows, loading) {
 
 // Shows earlier messages in a chat tab.
 function renderPast(chat, msgs) {
+  const tools = new Map();
   for (const m of msgs) {
     if (m.uuid) chat.lastReply = m.uuid;
-    if (m.role === 'user') appendChat(m.steered ? steerBubble(m.text, [], true) : userBubble(chat, [m.text], { text: m.text, after: m.after || null, turnId: null }), chat);
-    else if (m.role === 'assistant') {
+    if (m.role === 'user') {
+      const images = m.images && m.images.length ? h('div', { class: 'msg-images' }, ...m.images.map((im) => h('img', { src: `data:${im.mediaType};base64,${im.data}` }))) : null;
+      appendChat(m.steered ? steerBubble(m.text, m.images, true) : userBubble(chat, [m.text || null, images], { text: m.text, after: m.after || null, turnId: null }), chat);
+    } else if (m.role === 'assistant') {
       const el = h('div', { class: 'msg-text' });
       renderMarkdown(el, m.text);
       appendChat(el, chat);
     } else if (m.role === 'tool' && !HIDDEN_TOOLS.has(m.name)) {
       const tool = toolRow(m.name, m.input, m.id, chat);
       tool.el.classList.remove('running');
+      tools.set(m.id, tool);
       appendChat(tool.el, chat);
-    } else if (m.role === 'tool-result') pastSubagent(chat, m);
+    } else if (m.role === 'tool-result') {
+      const row = m.id && tools.get(m.id);
+      if (m.agentId) pastSubagent(chat, m);
+      else if (row) toolResult(row, { content: m.content, is_error: m.isError }, m.result);
+    }
   }
 }
 
@@ -691,6 +699,24 @@ function toolResult(row, b, r) {
     if (text) $('.out', row.el).textContent = (isShell(row.name) ? `$ ${row.input.command}\n` : '') + text.slice(0, 20000);
   }
   if (b.is_error) $('.out', row.el).textContent = resultText(b.content).slice(0, 4000);
+  // Read shows a picture it took (and a browser its screenshot) as an image block, not text. Show
+  // it in the row, as Claude's own app does, so the output isn't an empty box.
+  const images = resultImages(b, r);
+  if (images.length) {
+    $('.out', row.el).append(h('div', { class: 'msg-images' }, ...images.map((im) => h('img', { src: `data:${im.mediaType};base64,${im.data}` }))));
+    row.el.classList.add('open');
+  }
+}
+
+// The pictures in a tool result, in either shape Claude Code sends them: image blocks in the
+// result's content, or the result itself.
+function resultImages(b, r) {
+  const out = [];
+  const add = (c) => c && c.type === 'image' && c.source && c.source.data && out.push({ mediaType: c.source.media_type || 'image/png', data: c.source.data });
+  if (Array.isArray(b.content)) b.content.forEach(add);
+  if (Array.isArray(r)) r.forEach(add);
+  if (!out.length && r && r.file && r.file.base64) out.push({ mediaType: r.file.type || r.file.media_type || 'image/png', data: r.file.base64 });
+  return out;
 }
 
 function resultText(content) {

@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { fileURLToPath } = require('url');
 const cli = require('./claude-cli');
 const { RpcPeer } = require('./jsonrpc');
 const { ClaudeShape, plainCommand, dirsNote, stripAppNotes, chatTitle } = require('./agent-events');
@@ -198,7 +199,15 @@ class CodexSession {
     } else if (item.type === 'fileChange') {
       for (const [i, c] of (item.changes || []).entries()) s.toolResult(`${item.id}:${i}`, '', { isError: item.status === 'failed' || item.status === 'declined', diff: c.diff });
     } else if (item.type === 'mcpToolCall') {
-      s.toolResult(item.id, item.error ? item.error.message : JSON.stringify(item.result?.content || '').slice(0, 4000), { isError: !!item.error });
+      const c = toolResultContent(item.result);
+      const text = item.error ? item.error.message : c.text || (!c.images.length ? JSON.stringify(item.result?.content || '').slice(0, 4000) : '');
+      s.toolResult(item.id, c.images.length ? [...c.images, ...(text ? [{ type: 'text', text }] : [])] : text, { isError: !!item.error });
+    } else if (item.type === 'imageView') {
+      // Codex looked at a picture (view_image): show it in the row, as the Codex app does.
+      s.tool(item.id, 'Read', { file_path: localImagePath(item.path) });
+      const img = readLocalImage(item.path);
+      if (img) s.toolResult(item.id, [{ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } }]);
+      else s.toolResult(item.id, 'That image is no longer on disk.', { isError: true });
     } else if (item.type === 'webSearch') s.toolResult(item.id, '');
     else if (item.type === 'agentMessage' && item.text && !this.sawText(item.id)) s.text(item.text, item.id);
   }
@@ -300,6 +309,48 @@ function codexSessions(bin, extraEnv, cwd) {
   });
 }
 
+// A Codex tool result's pictures and text, in the shape the chat panel reads.
+function toolResultContent(result) {
+  const images = [];
+  const texts = [];
+  for (const c of (result && result.content) || []) {
+    if (c.type === 'text' && c.text) texts.push(c.text);
+    else if (c.type === 'image') {
+      const data = c.data || (c.source && c.source.data);
+      const mediaType = c.mimeType || c.mime_type || (c.source && c.source.media_type) || 'image/png';
+      if (data) images.push({ type: 'image', source: { type: 'base64', media_type: mediaType, data } });
+    }
+  }
+  return { images, text: texts.join('\n').slice(0, 4000) };
+}
+
+// A local picture Codex named, as the chat panel's image shape. Codex writes `file://` paths in
+// thread/read and plain ones live.
+const IMAGE_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+
+function localImagePath(p) {
+  const s = String(p || '');
+  if (!s.startsWith('file:')) return s;
+  try {
+    return fileURLToPath(s);
+  } catch {
+    return '';
+  }
+}
+
+function readLocalImage(p) {
+  const file = localImagePath(p);
+  const mediaType = IMAGE_MIME[path.extname(file).toLowerCase()];
+  if (!mediaType) return null;
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > 20 * 1024 * 1024) return null;
+    return { mediaType, data: fs.readFileSync(file).toString('base64') };
+  } catch {
+    return null;
+  }
+}
+
 // One Codex conversation as chat messages: [{ role, text } | { role: 'tool', name, input }].
 function codexHistory(bin, extraEnv, threadId) {
   return ask(bin, extraEnv, async (rpc) => {
@@ -308,12 +359,38 @@ function codexHistory(bin, extraEnv, threadId) {
     for (const turn of (r.thread && r.thread.turns) || [])
       for (const it of turn.items || []) {
         if (it.type === 'userMessage') {
-          const text = (it.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-          const shown = stripAppNotes(text).trim();
-          if (shown) out.push({ role: 'user', text: shown });
+          const texts = [];
+          const images = [];
+          for (const c of it.content || []) {
+            if (c.type === 'text') texts.push(c.text);
+            else if (c.type === 'localImage' || c.type === 'local_image') {
+              const img = readLocalImage(c.path);
+              if (img) images.push(img);
+            } else if (c.type === 'image' && c.source && c.source.data) {
+              images.push({ mediaType: c.source.media_type || 'image/png', data: c.source.data });
+            }
+          }
+          const shown = stripAppNotes(texts.join('\n')).trim();
+          if (shown || images.length) out.push({ role: 'user', text: shown, ...(images.length ? { images } : {}) });
         } else if (it.type === 'agentMessage' && it.text) out.push({ role: 'assistant', text: it.text });
         else if (it.type === 'commandExecution') out.push({ role: 'tool', name: 'Bash', input: { command: plainCommand(it.command || '') } });
         else if (it.type === 'fileChange') for (const c of it.changes || []) out.push({ role: 'tool', name: 'Edit', input: { file_path: c.path } });
+        else if (it.type === 'mcpToolCall') {
+          // Old chats never showed MCP rows; add one when it returned a picture, so it isn't lost.
+          const c = toolResultContent(it.result);
+          if (!c.images.length) continue;
+          out.push(
+            { role: 'tool', id: it.id, name: `mcp__${it.server}__${it.tool}`, input: it.arguments || {} },
+            { role: 'tool-result', id: it.id, content: [...c.images, ...(c.text ? [{ type: 'text', text: c.text }] : [])], isError: !!it.error }
+          );
+        } else if (it.type === 'imageView') {
+          const img = readLocalImage(it.path);
+          if (!img) continue;
+          out.push(
+            { role: 'tool', id: it.id, name: 'Read', input: { file_path: localImagePath(it.path) } },
+            { role: 'tool-result', id: it.id, content: [{ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } }] }
+          );
+        }
       }
     return out;
   });
