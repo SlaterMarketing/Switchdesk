@@ -293,7 +293,7 @@ function codexStatus(bin, extraEnv) {
 // Past Codex conversations in a folder: [{ id, title, updatedAt }].
 function codexSessions(bin, extraEnv, cwd) {
   return ask(bin, extraEnv, async (rpc) => {
-    const r = await rpc.request('thread/list', { cwd, limit: 50, sortKey: 'updated_at', archived: false }, 20000);
+    const r = await rpc.request('thread/list', { cwd, modelProviders: [], limit: 50, sortKey: 'updated_at', archived: false }, 20000);
     return (r.data || [])
       .filter((t) => !t.ephemeral)
       .map((t) => ({ id: t.id, title: chatTitle(t.name || t.preview, 'Codex chat'), updatedAt: (t.updatedAt || t.createdAt || 0) * (t.updatedAt > 1e12 ? 1 : 1000) }));
