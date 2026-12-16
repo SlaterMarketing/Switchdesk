@@ -19,6 +19,8 @@ const search = require('./search');
 const worktrees = require('./worktrees');
 const linear = require('./linear');
 const { WebWindow } = require('./webwin');
+const { createScheduler } = require('./server-schedules');
+const scheduleTime = require('../renderer/schedule-time');
 const web = require('./web');
 const github = require('./github');
 const accounts = require('./accounts');
@@ -1079,7 +1081,7 @@ function claudeChromeOn(settings) {
   return typeof settings.claudeChrome === 'boolean' ? settings.claudeChrome : process.env.SWITCHDESK_CLAUDE_CHROME === '1';
 }
 
-async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount }) {
+async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount, extraSettings }) {
   const a = agents.AGENTS[agent] ? agents.AGENTS[agent] : agents.AGENTS.claude;
   agent = agents.AGENTS[agent] ? agent : 'claude';
   // In an SSH folder the agent's CLI is the host's, found on its PATH there.
@@ -1114,7 +1116,7 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
     mode,
     unrestricted: permissions.policyOf(settings).skipAll,
     askRules: permissions.claudeAskRules(settings),
-    cliSettings: attribution.claudeSettings(settings),
+    cliSettings: { ...attribution.claudeSettings(settings), ...(extraSettings || {}) },
     chrome: agent === 'claude' && !ctx.remote && claudeChromeOn(settings),
     note: attribution.instruction(settings),
     holdAuto: permissions.policyOf(settings).ask.length > 0,
@@ -1128,6 +1130,7 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
       if (ev.type === 'result' && chat.steers && chat.steers.length) ev.steerNext = true;
       sendTo(ctx, 'chat-event', { chatId, ev });
       if (ev.type === 'result') finishTurn(chatId, chat);
+      if (ev.type === 'result' && scheduledRuns.has(key)) endScheduledRun(key, !ev.is_error, chat);
     },
     onPermission: (req) =>
       new Promise((resolve) => {
@@ -1148,6 +1151,8 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
           }
           return resolve(auto.behavior === 'allow' ? { behavior: 'allow', updatedInput: req.input } : { behavior: 'deny', message: auto.message });
         }
+        // A scheduled run on a server has nobody to ask: it's told no, and carries on without it.
+        if (scheduledRuns.has(key)) return resolve({ behavior: 'deny', message: UNATTENDED_NO });
         const reqId = crypto.randomUUID();
         chat.approvals.set(reqId, resolve);
         const allowRules = permissions.SHELL_TOOLS.has(req.toolName) ? permissions.allowRulesFor(req.input && (req.input.command || req.input.cmd)) : undefined;
@@ -1157,6 +1162,7 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
       }),
     onExit: async ({ code, stderr }) => {
       denyPending(chat, 'Claude Code stopped.');
+      if (scheduledRuns.has(key)) endScheduledRun(key, false, chat);
       if (chats.get(key) === chat) chats.delete(key);
       if (chat.turn) await finishTurn(chatId, chat);
       if (!chat.closing) sendTo(ctx, 'chat-exit', { chatId, code, stderr });
@@ -1245,7 +1251,7 @@ function beginSnapshot(ctx, chat) {
   return new MultiSnapshot([new TurnSnapshot(chat.cwd), ...extra.map((r) => new TurnSnapshot(r.dir, r.key))]).begin();
 }
 
-async function chatSend(ctx, chatId, { content, mode, model, effort, sessionId, resumeAt, cwd, account, agent, agentAccount }) {
+async function chatSend(ctx, chatId, { content, mode, model, effort, sessionId, resumeAt, cwd, account, agent, agentAccount, extraSettings }) {
   if (!accounts.exists(settings, account)) account = folderAccount(ctx);
   agent = agents.AGENTS[agent] ? agent : 'claude';
   agentAccount = agent !== 'claude' && agents.findAccount(settings, agent, agentAccount) ? agentAccount || agents.MAIN : agents.MAIN;
@@ -1273,7 +1279,7 @@ async function chatSend(ctx, chatId, { content, mode, model, effort, sessionId, 
   // A chat that was put to sleep picks up its conversation where it left off.
   if (!sessionId && asleep.has(key)) sessionId = asleep.get(key);
   asleep.delete(key);
-  if (!chat || !chat.session.alive) chat = await openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount });
+  if (!chat || !chat.session.alive) chat = await openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount, extraSettings });
   else await chat.session.setModel(model);
   const started = Date.now();
   const turn = { id: crypto.randomUUID(), snap: await beginSnapshot(ctx, chat), blocks: new Map(), started, made: made.collector() };
@@ -1519,6 +1525,8 @@ function registerIpc() {
       patch = { ...patch, workspaces: Object.fromEntries(all.sort((x, y) => (y[1].savedAt || 0) - (x[1].savedAt || 0)).slice(0, 30)) };
     }
     settings = { ...settings, ...patch };
+    // The page saves the whole list of scheduled tasks: keep the server's record of their runs.
+    if (patch.schedules && scheduler) scheduler.merge();
     if ('agentCredit' in patch) syncAttribution();
     saveSettings();
     if (patch.theme) nativeTheme.themeSource = patch.theme;
@@ -2074,6 +2082,7 @@ function registerIpc() {
   handle('chat:interrupt', (ctx, chatId) => chatInterrupt(ctx, chatId));
   handle('chat:steer', (ctx, chatId, opts) => chatSteer(ctx, chatId, opts));
   handle('chat:close', (ctx, chatId) => closeChat(chatKey(ctx, chatId)));
+  handle('schedule:run', (ctx, id) => (scheduler ? scheduler.runNow(id) : { error: 'Scheduled tasks run in this window here, not on a server.' }));
   handle('chat:set-mode', (ctx, chatId, mode) => {
     const chat = chats.get(chatKey(ctx, chatId));
     if (!chat) return;
@@ -2900,6 +2909,11 @@ app.whenReady().then(() => {
   buildMenu();
   handoff.start(app.getPath('userData'), handoffAsk).catch(() => {});
   if (settings.phone && settings.phone.on) startPhone().catch((e) => (phoneError = `Couldn't start it: ${e.message}`));
+  // The page runs scheduled tasks itself, except on a server, where startServing does.
+  if (!SERVE && settings.schedulesOnServer) {
+    delete settings.schedulesOnServer;
+    saveSettings();
+  }
   if (SERVE) return startServing().catch((e) => {
     console.error(`Switchdesk couldn't start serving: ${e.message}`);
     app.exit(1);
@@ -3006,10 +3020,81 @@ async function startServing() {
     },
     log: (m) => console.log(m),
   });
+  startSchedules();
   const where = publicUrl || `http://localhost:${server.port}`;
   console.log(`Switchdesk is serving on port ${server.port}. Sign in at ${where}/?t=${token}`);
   console.log(`Or open ${where} and type ${server.pairCode().code} (good for 10 minutes).`);
   windowsUp = true;
+}
+
+// ---------- scheduled tasks on a server ----------
+//
+// In a browser tab the page's own timer only runs while the tab is open, so on a server the main
+// process runs them (server-schedules.js). Each run is a chat in a window of its folder: the one a
+// screen has open, or one of its own that nobody is looking at. Nobody is there to answer, so
+// whatever would ask is told no, and the chat closes when its turn ends. It's then under Chats.
+let scheduler = null;
+const scheduledRuns = new Map(); // chat key -> { settle }
+const UNATTENDED_NO = "This is a scheduled task running on its own, and there's nobody to ask. Carry on without it, and say in your summary that it needs a person.";
+
+function startSchedules() {
+  settings.schedulesOnServer = true;
+  saveSettings();
+  scheduler = createScheduler({ getSettings: () => settings, saveSettings, startRun: startScheduledRun, log: (m) => console.log(m) });
+  scheduler.start();
+}
+
+async function startScheduledRun(s) {
+  const dir = path.resolve(s.folder);
+  let ctx = windowWith(dir);
+  if (!ctx) {
+    const key = `schedule-${crypto.createHash('sha1').update(dir).digest('hex').slice(0, 12)}`;
+    ctx = createWindow(null, new WebWindow());
+    ctx.webKey = key;
+    webWindows.set(key, ctx);
+    ctx.win.once('closed', () => webWindows.get(key) === ctx && webWindows.delete(key));
+    await openFolder(ctx, dir);
+  }
+  let cwd;
+  if (s.copy) {
+    try {
+      cwd = (await worktrees.create(ctx.workspace, `scheduled ${s.title}`.slice(0, 40))).path;
+    } catch {
+      cwd = undefined; // not a git repo after all: it works in the folder
+    }
+  }
+  // A task can bring Claude Code settings of its own, from a file on the server: its own
+  // permissions or hooks, say, so that a run that reads people's messages is held to tighter rules.
+  let extraSettings;
+  if (s.settingsFile) {
+    try {
+      extraSettings = JSON.parse(fs.readFileSync(s.settingsFile, 'utf8'));
+    } catch (e) {
+      throw new Error(`Couldn't read its settings file ${s.settingsFile}: ${e.message}`);
+    }
+  }
+  const chatId = `scheduled-${crypto.randomUUID()}`;
+  const key = chatKey(ctx, chatId);
+  let settle;
+  const done = new Promise((resolve) => (settle = resolve));
+  scheduledRuns.set(key, { settle });
+  const intro = `This is a scheduled task (${scheduleTime.describeSchedule(s).toLowerCase()}), running on its own with nobody watching. Do it, then finish with a short summary of what you did and anything that needs a person.\n\n`;
+  try {
+    await chatSend(ctx, chatId, { content: [{ type: 'text', text: intro + s.prompt }], mode: s.mode || 'agent', cwd, agent: s.agent || 'claude', agentAccount: s.agentAccount, extraSettings });
+  } catch (e) {
+    scheduledRuns.delete(key);
+    throw e;
+  }
+  return { done, stop: () => (endScheduledRun(key, false, chats.get(key)), closeChat(key)) };
+}
+
+function endScheduledRun(key, ok, chat) {
+  const run = scheduledRuns.get(key);
+  if (!run) return;
+  scheduledRuns.delete(key);
+  run.settle({ ok, sessionId: chat && chat.session && chat.session.sessionId });
+  // Its process isn't needed any more: the conversation is kept, under Chats.
+  setTimeout(() => chats.has(key) && closeChat(key), 2000).unref();
 }
 
 // Quitting keeps the list of open windows; closing windows one by one doesn't.

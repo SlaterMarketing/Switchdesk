@@ -50,7 +50,9 @@ class ChatSession {
     if (this.mcp) args.push('--append-system-prompt', CONNECT_HINT);
     // Settings for this session only: the always-ask rules (permissions.js), which Claude then asks
     // about in its Auto mode too, and the commit and PR attribution (attribution.js).
-    const extra = { ...this.cliSettings, ...(this.askRules && this.askRules.length ? { permissions: { ask: this.askRules } } : {}) };
+    const own = this.cliSettings.permissions || {};
+    const ask = [...(own.ask || []), ...(this.askRules || [])];
+    const extra = { ...this.cliSettings, ...(ask.length ? { permissions: { ...own, ask } } : {}) };
     if (Object.keys(extra).length) args.push('--settings', JSON.stringify(extra));
     // Claude in Chrome: the browser tools, driving Chrome on this computer through its extension.
     if (this.chrome) args.push('--chrome');
