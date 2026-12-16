@@ -31,6 +31,7 @@ async function init() {
   wireAgents();
   wireChatScroll();
   wirePhone();
+  wireServers();
   wireDeskView();
   $('#status-limit').addEventListener('click', () => openSettings('usage'));
   $('#status-perms').addEventListener('click', () => openSettings('permissions'));

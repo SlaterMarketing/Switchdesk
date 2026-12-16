@@ -34,12 +34,20 @@ const same = (a, b) => {
 const cookieOf = (req) => (/(?:^|;\s*)sd=([^;]+)/.exec(req.headers.cookie || '') || [])[1];
 
 // ask(what, args) answers from the windows: 'state', 'send' { chat, text }, 'answer' { chat, card, choice }, 'new' { text }.
-function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0' }) {
+// Switchdesk Host (host/host.js) serves the same page and API from a server, where Switchdesk on
+// your computer signs in with the token as a bearer token instead of the cookie, and the page is
+// reached over HTTPS (secureCookie).
+function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0', secureCookie = false }) {
   let pair = null; // { code, until, tries }
-  const signInCookie = `sd=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`;
+  const signInCookie = `sd=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${secureCookie ? '; Secure' : ''}`;
+  const newPairCode = () => {
+    pair = { code: String(crypto.randomInt(0, 1e6)).padStart(6, '0'), until: Date.now() + 10 * 60e3, tries: 0 };
+    return { code: pair.code, until: pair.until };
+  };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://phone');
     // What a phone needs to put Switchdesk on its home screen, with its own icon and name.
+    if (url.pathname === '/healthz') return res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
     const icon = /^\/icon-(180|192|512)\.png$/.exec(url.pathname);
     if (icon) return res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=86400' }).end(fs.readFileSync(path.join(__dirname, 'phone-icons', `icon-${icon[1]}.png`)));
     if (url.pathname === '/manifest.webmanifest') return res.writeHead(200, { 'content-type': 'application/manifest+json' }).end(MANIFEST);
@@ -65,7 +73,8 @@ function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0' }) {
       if (!same(url.searchParams.get('t'), token)) return res.writeHead(403, { 'content-type': 'text/plain' }).end('That code is out of date. Scan the QR code in Switchdesk → Settings → Phone again.');
       return res.writeHead(302, { location: '/', 'set-cookie': signInCookie }).end();
     }
-    const signedIn = same(cookieOf(req), token);
+    const bearer = (/^Bearer\s+(.+)$/i.exec(req.headers.authorization || '') || [])[1];
+    const signedIn = same(cookieOf(req), token) || (bearer !== undefined && same(bearer, token));
     if (url.pathname === '/') {
       if (!signedIn) return res.writeHead(403, { 'content-type': 'text/html; charset=utf-8' }).end(pairPage(''));
       return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'" }).end(PAGE);
@@ -85,6 +94,11 @@ function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0' }) {
         if (req.method === 'GET' && url.pathname === '/api/state') return json(200, await ask('state'));
         if (req.method === 'POST' && url.pathname === '/api/send') return json(200, await ask('send', { chat: String(args.chat || ''), text: String(args.text || '').slice(0, 20000) }));
         if (req.method === 'POST' && url.pathname === '/api/new') return json(200, await ask('new', { text: String(args.text || '').slice(0, 20000), workspace: String(args.workspace || '') }));
+        if (req.method === 'POST' && url.pathname === '/api/read') return json(200, await ask('read', { chat: String(args.chat || ''), limit: Number(args.limit) || undefined }));
+        if (req.method === 'POST' && url.pathname === '/api/stop') return json(200, await ask('stop', { chat: String(args.chat || '') }));
+        if (req.method === 'POST' && url.pathname === '/api/close') return json(200, await ask('close', { chat: String(args.chat || '') }));
+        if (req.method === 'POST' && url.pathname === '/api/project') return json(200, await ask('project', { name: String(args.name || '').slice(0, 100) }));
+        if (req.method === 'POST' && url.pathname === '/api/pair-code') return json(200, newPairCode());
         if (req.method === 'POST' && url.pathname === '/api/answer') return json(200, await ask('answer', { chat: String(args.chat || ''), card: String(args.card || ''), choice: String(args.choice || ''), text: String(args.text || '').slice(0, 4000) }));
         json(404, { error: 'Not found.' });
       } catch (e) {
@@ -98,10 +112,7 @@ function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0' }) {
       resolve({
         port: server.address().port,
         // A new six-digit code to type on the phone, good for 10 minutes.
-        pairCode() {
-          pair = { code: String(crypto.randomInt(0, 1e6)).padStart(6, '0'), until: Date.now() + 10 * 60e3, tries: 0 };
-          return { code: pair.code, until: pair.until };
-        },
+        pairCode: newPairCode,
         close: () => new Promise((r) => (server.closeAllConnections && server.closeAllConnections(), server.close(() => r()))),
       })
     );
@@ -111,7 +122,7 @@ function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0' }) {
 const pairPage = (error) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${HEAD}<title>Switchdesk</title>
 <style>body{font:16px system-ui;padding:24px;max-width:420px;margin:auto;background:#f6f6f4;color:#1d1d1f}@media (prefers-color-scheme:dark){body{background:#16161a;color:#ececef}}
 input{font:28px ui-monospace,monospace;letter-spacing:6px;width:100%;padding:12px;border-radius:10px;border:1px solid #bbb;box-sizing:border-box;text-align:center}button{font:inherit;width:100%;margin-top:12px;padding:14px;border-radius:10px;border:none;background:#d97757;color:#fff}.err{color:#c0392b}</style>
-<h2><img src="/icon-192.png" alt="" width="32" height="32" style="vertical-align:-7px;border-radius:8px;margin-right:8px">Switchdesk</h2><p>Type the code from Switchdesk → Settings → Phone on your computer, or scan its QR code.</p>${error ? `<p class="err">${error}</p>` : ''}
+<h2><img src="/icon-192.png" alt="" width="32" height="32" style="vertical-align:-7px;border-radius:8px;margin-right:8px">Switchdesk</h2><p>Type the code from Switchdesk → Settings → Phone on your computer (for a server: its log, or Settings → Servers), or scan its QR code.</p>${error ? `<p class="err">${error}</p>` : ''}
 <form method="post" action="/pair"><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" autofocus><button>Sign in</button></form>`;
 
 const HEAD = `<meta name="theme-color" content="#17181c"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon-180.png"><link rel="icon" href="/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Switchdesk"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">`;
@@ -149,7 +160,7 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}bu
 .ask{border-color:var(--accent)}.ask h3{margin:0 0 6px;font-size:15px}pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border-radius:8px;padding:8px;font-size:13px;margin:6px 0;max-height:200px;overflow:auto}
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.btns button{flex:1}
 .msg{margin:8px 0;white-space:pre-wrap;word-break:break-word}.msg.user{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin-left:15%}
-.msg .who{font-size:12px;color:var(--dim)}
+.msg .who{font-size:12px;color:var(--dim)}.msg.tool,.msg.notice{font-size:13px;color:var(--dim);margin:4px 0}.msg.notice{font-style:italic}.ask textarea{width:100%;margin-top:8px}
 form{display:flex;gap:8px;position:sticky;bottom:0;background:var(--bg);padding:8px 0}textarea{flex:1;font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);padding:10px;min-height:44px;resize:none}
 .tabs{display:flex;gap:6px;overflow-x:auto;margin:0 -16px 12px;padding:0 16px;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
 .tab{white-space:nowrap;min-height:36px;padding:6px 12px;border-radius:99px;font-size:14px}.tab.on{background:var(--text);color:var(--bg);border-color:var(--text)}.tab .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-left:6px;vertical-align:middle}
@@ -167,7 +178,8 @@ const api = (path, body) => fetch(path, body ? { method: 'POST', headers: { 'con
 const pill = (c) => c.waiting ? '<span class="pill waiting">Needs you</span>' : c.busy ? '<span class="pill working">Working</span>' : '<span class="pill done">Done</span>';
 function askCard(c, a) {
   const btns = a.choices.map((x, i) => '<button data-chat="' + esc(c.id) + '" data-card="' + esc(a.id) + '" data-choice="' + esc(x.id) + '" class="' + (i === 0 ? 'primary' : x.id === 'deny' ? 'danger' : '') + '">' + esc(x.label) + '</button>').join('');
-  return '<div class="card ask"><h3>' + esc(a.title) + '</h3>' + (a.detail ? '<pre>' + esc(a.detail) + '</pre>' : '') + (a.choices.length ? '<div class="btns">' + btns + '</div>' : '<div class="meta">Answer this one on your computer.</div>') + '</div>';
+  const say = a.text ? '<textarea rows="1" data-say="' + esc(a.id) + '" placeholder="' + (a.choices.length ? 'Or say something else…' : 'Your answer…') + '"></textarea>' + (a.choices.length ? '' : '<div class="btns"><button class="primary" data-chat="' + esc(c.id) + '" data-card="' + esc(a.id) + '" data-choice="text">Send</button></div>') : '';
+  return '<div class="card ask"><h3>' + esc(a.title) + '</h3>' + (a.detail ? '<pre>' + esc(a.detail) + '</pre>' : '') + (a.choices.length ? '<div class="btns">' + btns + '</div>' : '') + say + (!a.choices.length && !a.text ? '<div class="meta">Answer this one on your computer.</div>' : '') + '</div>';
 }
 function render() {
   if (typing) return;
@@ -184,7 +196,7 @@ function render() {
     $app.innerHTML = '<h1><img class="logo" src="/icon-192.png" alt="">Switchdesk<small>' + esc(data.computer) + '</small></h1>' + homeTip() + tabs + (list || '<div class="empty">No chats here yet.</div>') + '<form data-new="1">' + pick + '<textarea rows="1" placeholder="Start a new chat' + (ws ? ' in ' + esc((spaces.find((x) => x.id === ws) || {}).name) : '') + '…"></textarea><button class="primary">Send</button></form>';
     return;
   }
-  const msgs = c.messages.map((m) => '<div class="msg ' + m.role + '">' + (m.role === 'agent' ? '<div class="who">' + esc(c.agent) + '</div>' : '') + esc(m.text) + '</div>').join('');
+  const msgs = c.messages.map((m) => '<div class="msg ' + esc(m.role) + '">' + (m.role === 'agent' ? '<div class="who">' + esc(c.agent) + '</div>' : '') + esc(m.text) + '</div>').join('');
   $app.innerHTML = '<h1><button class="back" data-back="1">‹ Chats</button><span class="title">' + esc(c.title) + '</span>' + pill(c) + '</h1><div class="meta">' + esc(c.agent) + (c.folder ? ' · ' + esc(c.folder) : '') + '</div>' + msgs + c.asks.map((a) => askCard(c, a)).join('') + '<form data-chat="' + esc(c.id) + '"><textarea rows="1" placeholder="' + (c.busy ? 'Queue a message…' : 'Message ' + esc(c.agent) + '…') + '"></textarea><button class="primary">Send</button></form>';
   if (c.messages.length && !render.scrolled) (render.scrolled = true), window.scrollTo(0, document.body.scrollHeight);
 }
@@ -199,7 +211,7 @@ function homeTip() {
   return '<div class="card tip"><img class="logo" src="/icon-192.png" alt=""><div><b>Put Switchdesk on your home screen</b>' + how + (ios ? ' If it asks you to sign in when you open it, type a new code from Settings → Phone.' : '') + '</div><button data-tip="1" aria-label="Hide">✕</button></div>';
 }
 async function refresh() {
-  try { data = await api('/api/state'); } catch (e) { data = { error: "Can't reach Switchdesk. Is your computer awake and on the same network?" }; }
+  try { data = await api('/api/state'); } catch (e) { data = { error: data && data.server ? "Can't reach the server. Check your connection and try again." : "Can't reach Switchdesk. Is your computer awake and on the same network?", server: data && data.server }; }
   render();
 }
 document.addEventListener('focusin', (e) => { if (e.target.tagName === 'TEXTAREA') typing = true; });
@@ -211,7 +223,7 @@ document.addEventListener('click', async (e) => {
   if ('ws' in t.dataset) { ws = t.dataset.ws; try { localStorage.setItem('ws', ws); } catch (e) {} return render(); }
   if (t.dataset.open) { open = t.dataset.open; render.scrolled = false; return render(); }
   if (t.dataset.back) { open = null; return render(); }
-  if (t.dataset.choice) { t.disabled = true; const r = await api('/api/answer', { chat: t.dataset.chat, card: t.dataset.card, choice: t.dataset.choice }); if (r.error) alert(r.error); refresh(); }
+  if (t.dataset.choice) { const box = document.querySelector('textarea[data-say="' + t.dataset.card + '"]'); t.disabled = true; typing = false; const r = await api('/api/answer', { chat: t.dataset.chat, card: t.dataset.card, choice: t.dataset.choice, text: box ? box.value : '' }); if (r.error) alert(r.error); refresh(); }
 });
 document.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -226,6 +238,10 @@ document.addEventListener('submit', async (e) => {
   render.scrolled = false;
   refresh();
 });
+// A notification's link opens its chat.
+const fromHash = () => { const m = /chat=([^&]+)/.exec(location.hash); if (m) { open = decodeURIComponent(m[1]); render.scrolled = false; history.replaceState(null, '', '/'); } };
+fromHash();
+window.addEventListener('hashchange', () => { fromHash(); render(); });
 refresh();
 // Only while it's on screen: a tab left open in the background doesn't keep asking.
 setInterval(() => !document.hidden && refresh(), 3000);

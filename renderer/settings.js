@@ -18,6 +18,7 @@ const SETTINGS_SECTIONS = [
   ['keyboard', 'Keyboard'],
   ['usage', 'Usage'],
   ['phone', 'Phone'],
+  ['servers', 'Servers'],
   ['apps', 'Other apps'],
   ['about', 'About'],
 ];
@@ -41,7 +42,7 @@ function openSettings(section = 'general') {
     if (focus) id = 'agents';
     nav.replaceChildren(...SETTINGS_SECTIONS.map(([k, label]) => h('button', { class: k === id ? 'active' : '', 'data-section': k, onclick: () => show(k) }, label)));
     body.replaceChildren(h('div', { class: 'muted small' }, 'Loading…'));
-    const render = { general: settingsGeneral, agents: settingsAgents, instructions: settingsInstructions, permissions: settingsPermissions, mcp: settingsMcp, autocomplete: settingsAutocomplete, intel: settingsIntel, codebase: settingsCodebase, keyboard: settingsKeyboard, usage: settingsUsage, phone: settingsPhone, apps: settingsApps, about: settingsAbout }[id];
+    const render = { general: settingsGeneral, agents: settingsAgents, instructions: settingsInstructions, permissions: settingsPermissions, mcp: settingsMcp, autocomplete: settingsAutocomplete, intel: settingsIntel, codebase: settingsCodebase, keyboard: settingsKeyboard, usage: settingsUsage, phone: settingsPhone, servers: settingsServers, apps: settingsApps, about: settingsAbout }[id];
     render(body, close)
       .then(() => focus && $(`.agent-card[data-agent="${focus}"]`, body)?.scrollIntoView({ block: 'start' }))
       .catch((e) => body.replaceChildren(h('div', { class: 'turn-error' }, String(e.message || e))));

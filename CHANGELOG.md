@@ -2,6 +2,13 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.46.0
+
+- **Run chats on a server, so they keep going when your computer is off.** New: **Switchdesk Host**, a small program you run on a server of yours next to Claude Code (`node bin/switchdesk-host.js`, see host/README.md). Add it in **Settings → Servers** with its address and token, and its chats show in the sidebar above this computer's, marked **Needs you** or **Working**. Click one to open it in the chat panel: the conversation, Allow and Deny on what it's waiting for (or an answer, for Claude's questions and plans), **Stop**, and a box to message it, which steers it while it works. **＋** by the server's name starts a chat there, in any of its projects.
+- **No more chats stuck on a prompt.** On the server, Switchdesk's permission rules answer Claude Code's prompts in code: commands, edits, web and browser tools run, the always-ask list (`rm -rf`, force pushes and so on) comes to you, and a deny list is never run. They're set in the host's settings.json.
+- **Your phone, from anywhere.** The host serves the same page as Settings → Phone over its own HTTPS address, so you can check in and approve things away from home Wi-Fi. **Sign in a phone** in Settings → Servers gives the code. The phone page on your computer shows the server's chats too, so one page covers both.
+- **Notifications when a chat needs you or finishes,** through ntfy or any webhook, with a link straight to the chat.
+
 ## 0.45.0
 
 - **Agents no longer credit themselves in your commits and pull requests.** By default, Switchdesk now turns off the lines agents add about themselves: Claude Code's "Co-Authored-By: Claude" trailer, "Generated with Claude Code" and session link, Copilot's "Co-authored-by" trailer and Cursor's commit and PR attribution, and it tells every agent (Codex, Gemini, Qwen, Kimi and DeepSeek too) to leave them out. To have them back, turn on **Let agents credit themselves in commits and pull requests** in Settings → General. It applies to chats you start after changing it. Switchdesk changes only those keys in Copilot's and Cursor's own settings files and puts back what was there when you turn credit on again. Codex's own trailer also follows the commit attribution setting in your ChatGPT account.

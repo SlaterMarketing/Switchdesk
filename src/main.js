@@ -27,6 +27,7 @@ const handoff = require('./handoff');
 const mcpConnect = require('./mcp-connect');
 const { createGateway, known: knownMcp } = require('./mcp-gateway');
 const phone = require('./phone');
+const servers = require('./servers');
 const tests = require('./tests');
 const usage = require('./usage');
 const codebase = require('./codebase');
@@ -217,18 +218,40 @@ function askWindow(ctx, what, args) {
   });
 }
 const liveWindows = () => [...contexts.values()].filter((c) => c.win && !c.win.isDestroyed());
+// A server's chat on the phone is "s:<server>:<chat>", and its projects "s:<server>:<project>".
+const serverOf = (id) => {
+  const m = /^s:([^:]+):(.*)$/.exec(String(id || ''));
+  const s = m && (settings.servers || []).find((x) => x.id === m[1]);
+  return s ? { s, rest: m[2] } : null;
+};
 async function phoneAsk(what, args = {}) {
+  const remote = serverOf(what === 'new' ? args.workspace : args.chat);
+  if (remote) {
+    if (what === 'new') {
+      const r = await servers.call(remote.s, '/api/new', { ...args, workspace: remote.rest });
+      return r.chat ? { chat: `s:${remote.s.id}:${r.chat}` } : r;
+    }
+    return servers.call(remote.s, `/api/${what}`, { ...args, chat: remote.rest });
+  }
   const wins = liveWindows();
-  if (!wins.length) return { error: 'No Switchdesk window is open on your computer.' };
+  const onServers = what === 'state' ? await servers.stateOf(settings.servers) : [];
+  if (!wins.length && !onServers.length) return { error: 'No Switchdesk window is open on your computer.' };
   if (what === 'state') {
     const parts = await Promise.all(wins.map((c) => askWindow(c, 'state').then((r) => ({ c, r }), () => null)));
-    const chats = parts.flatMap((x) => (x && x.r && x.r.chats ? x.r.chats.map((ch) => ({ ...ch, id: `${x.c.id}:${ch.id}`, workspace: String(x.c.id) })) : []));
+    // Each server's chats and projects, beside this computer's.
+    const fromServers = onServers.flatMap((sv) => sv.chats.map((ch) => ({ ...ch, id: `s:${sv.id}:${ch.id}`, workspace: `s:${sv.id}:${ch.workspace}`, folder: `${sv.name}${ch.folder ? ` · ${ch.folder}` : ''}` })));
+    const serverSpaces = onServers.flatMap((sv) => sv.workspaces.map((w) => ({ id: `s:${sv.id}:${w.id}`, name: w.id === 'home' ? sv.name : `${sv.name} · ${w.name}`, waiting: !!w.waiting })));
+    const chats = parts.flatMap((x) => (x && x.r && x.r.chats ? x.r.chats.map((ch) => ({ ...ch, id: `${x.c.id}:${ch.id}`, workspace: String(x.c.id) })) : [])).concat(fromServers);
     const rank = (ch) => (ch.waiting ? 0 : ch.busy ? 1 : 2);
     chats.sort((a, b) => rank(a) - rank(b));
     // Every window, chats or not, so the phone can start a chat in any of them.
-    const workspaces = parts.filter((x) => x && x.r && !x.r.error).map((x) => ({ id: String(x.c.id), name: x.r.folder || 'No folder', waiting: chats.some((ch) => ch.workspace === String(x.c.id) && ch.waiting) }));
+    const workspaces = parts
+      .filter((x) => x && x.r && !x.r.error)
+      .map((x) => ({ id: String(x.c.id), name: x.r.folder || 'No folder', waiting: chats.some((ch) => ch.workspace === String(x.c.id) && ch.waiting) }))
+      .concat(serverSpaces);
     return { computer: os.hostname().replace(/\.local$/, ''), workspaces, chats };
   }
+  if (!wins.length) return { error: 'No Switchdesk window is open on your computer.' };
   if (what === 'new') {
     const focused = wins.find((c) => String(c.id) === String(args.workspace)) || ctxOfWindow(BrowserWindow.getFocusedWindow()) || wins[0];
     const r = await askWindow(focused, 'new', args);
@@ -2003,6 +2026,28 @@ function registerIpc() {
     if (done) done(result);
   });
   handle('phone:status', () => phoneStatus());
+  // Servers: Switchdesk Hosts whose chats show beside this computer's (servers.js).
+  handle('servers:list', () => servers.publicList(settings.servers));
+  handle('servers:add', async (ctx, form) => {
+    const r = await servers.add(settings.servers, form || {});
+    if (r.error) return r;
+    settings.servers = r.list;
+    saveSettings();
+    return { server: servers.publicList([r.server])[0] };
+  });
+  handle('servers:remove', (ctx, id) => {
+    settings.servers = (settings.servers || []).filter((s) => s.id !== id);
+    saveSettings();
+    return servers.publicList(settings.servers);
+  });
+  handle('servers:state', () => servers.stateOf(settings.servers));
+  const SERVER_CALLS = new Set(['/api/new', '/api/send', '/api/answer', '/api/stop', '/api/read', '/api/close', '/api/project', '/api/pair-code']);
+  handle('servers:call', (ctx, id, apiPath, body) => {
+    const s = (settings.servers || []).find((x) => x.id === id);
+    if (!s) return { error: 'That server was removed.' };
+    if (!SERVER_CALLS.has(apiPath)) return { error: 'Not something a server does.' };
+    return servers.call(s, apiPath, body || {});
+  });
   handle('handoff:status', () => ({ claude: handoff.addedTo('claude'), cursor: handoff.addedTo('cursor'), spec: handoffSpec() }));
   handle('handoff:add', (ctx, appName) => handoff.addTo(appName === 'cursor' ? 'cursor' : 'claude', handoffSpec()));
   handle('phone:set', async (ctx, on) => {
