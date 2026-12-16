@@ -505,6 +505,24 @@ test('Desk: a message sent while Claude works steers it (Code still queues), and
     assert.equal(await w.$$eval(`${pane} .msg-user.steer:has-text("later please")`, (els) => els.length), 0);
     await w.evaluate(() => ((activeChat().queue.length = 0), renderQueue()));
     await idle(w);
+    // With steering off in Settings, Desk queues too.
+    await w.click('#view-switch [data-view=desk]');
+    await w.waitForFunction(() => document.body.classList.contains('desk'));
+    await w.evaluate(() => openSettings('general'));
+    const toggle = w.locator('label.perm-toggle:has-text("Steer Claude with messages") input');
+    assert.equal(await toggle.isChecked(), true);
+    await toggle.uncheck();
+    await w.waitForFunction(() => state.settings.steerMessages === false);
+    await w.keyboard.press('Escape');
+    await sendMessage(w, 'tidy the cart');
+    await working();
+    assert.doesNotMatch(await w.$eval('#input', (e) => e.placeholder), /steer/);
+    await sendMessage(w, 'after you');
+    assert.equal(await w.evaluate(() => activeChat().queue.length), 1);
+    assert.equal(await w.$$eval(`${pane} .msg-user.steer:has-text("after you")`, (els) => els.length), 0);
+    await w.evaluate(() => ((activeChat().queue.length = 0), renderQueue()));
+    await idle(w);
+    await w.evaluate(async () => (state.settings = await desk.setSettings({ steerMessages: true })));
     assert.equal(claudeLog().filter((m) => m.steered || m.answeredAfter).length, 2);
     assert.deepEqual(errors, []);
   } finally {

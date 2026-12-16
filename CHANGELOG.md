@@ -2,6 +2,10 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.46.0
+
+- **Choose whether messages steer or queue in Desk.** Settings → General has a new switch, **Steer Claude with messages you send while it works**, on by default. On, a message you send while Claude works goes into the running turn and Claude takes it in at its next step, as in 0.43.0. Off, Desk queues it like Code does: it waits its turn, you can edit or remove it, and Enter in the empty box sends it now. Alt+Enter still starts a message in a chat of its own either way. It takes effect straight away, even on a chat that's already working.
+
 ## 0.45.0
 
 - **Agents no longer credit themselves in your commits and pull requests.** By default, Switchdesk now turns off the lines agents add about themselves: Claude Code's "Co-Authored-By: Claude" trailer, "Generated with Claude Code" and session link, Copilot's "Co-authored-by" trailer and Cursor's commit and PR attribution, and it tells every agent (Codex, Gemini, Qwen, Kimi and DeepSeek too) to leave them out. To have them back, turn on **Let agents credit themselves in commits and pull requests** in Settings → General. It applies to chats you start after changing it. Switchdesk changes only those keys in Copilot's and Cursor's own settings files and puts back what was there when you turn credit on again. Codex's own trailer also follows the commit attribution setting in your ChatGPT account.
