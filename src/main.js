@@ -1073,6 +1073,12 @@ function denyPending(chat, message) {
   if (chat.asks) chat.asks.clear();
 }
 
+// Claude in Chrome for Claude chats: the setting when it's been set, otherwise SWITCHDESK_CLAUDE_CHROME=1
+// (the server install turns it on that way, with Chrome running on the server's desktop).
+function claudeChromeOn(settings) {
+  return typeof settings.claudeChrome === 'boolean' ? settings.claudeChrome : process.env.SWITCHDESK_CLAUDE_CHROME === '1';
+}
+
 async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount }) {
   const a = agents.AGENTS[agent] ? agents.AGENTS[agent] : agents.AGENTS.claude;
   agent = agents.AGENTS[agent] ? agent : 'claude';
@@ -1109,6 +1115,7 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
     unrestricted: permissions.policyOf(settings).skipAll,
     askRules: permissions.claudeAskRules(settings),
     cliSettings: attribution.claudeSettings(settings),
+    chrome: agent === 'claude' && !ctx.remote && claudeChromeOn(settings),
     note: attribution.instruction(settings),
     holdAuto: permissions.policyOf(settings).ask.length > 0,
     onEvent: (ev) => {
@@ -1504,7 +1511,7 @@ function registerIpc() {
     'git:sync': (ctx, action) => remoteGit.sync(ctx, action),
     'git:discard': (ctx, rel, wasUntracked) => remoteGit.discard(ctx, rel, wasUntracked),
   };
-  handle('settings:get', (ctx) => settings);
+  handle('settings:get', (ctx) => ({ ...settings, claudeChrome: claudeChromeOn(settings) }));
   handle('settings:set', (ctx, patch) => {
     if (patch.workspaces) {
       // Each window saves its own folder's tabs: merge, so windows don't overwrite each other.
@@ -1518,8 +1525,9 @@ function registerIpc() {
     if (patch.keybindings) buildMenu(); // shortcuts changed in Settings → Keyboard
     // Other windows keep their copy current. A window's own tabs and chats are only its business,
     // and they're most of the settings, so saving them doesn't send everything to every window.
-    if (Object.keys(patch).some((k) => k !== 'workspaces')) broadcast('settings-changed', settings, ctx);
-    return settings;
+    const shown = { ...settings, claudeChrome: claudeChromeOn(settings) };
+    if (Object.keys(patch).some((k) => k !== 'workspaces')) broadcast('settings-changed', shown, ctx);
+    return shown;
   });
   handle('cli:status', (ctx, account) => cli.cliStatus(settings.claudePath, accounts.envFor(accounts.exists(settings, account) ? account : folderAccount(ctx))));
 

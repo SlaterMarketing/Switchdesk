@@ -19,8 +19,8 @@ const CONNECT_HINT =
   "You are running inside Switchdesk, a desktop app. When the user asks to connect a service or connector (Jira, Google Sheets, Gmail, Slack, Linear and so on), when an MCP server needs authentication, or when tools you'd expect from a connector the user has turned on are missing, call the connect_mcp_server tool (from switchdesk-preview; search for it if it isn't loaded) with the service's name. It signs the user in through their browser and makes the tools available, so don't tell them to run /mcp, visit settings or start a new session until it has failed.";
 
 class ChatSession {
-  constructor({ bin, cwd, dirs, env, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings }) {
-    Object.assign(this, { bin, cwd, dirs: dirs || [], extraEnv: env || {}, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings: cliSettings || {} });
+  constructor({ bin, cwd, dirs, env, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings, chrome }) {
+    Object.assign(this, { bin, cwd, dirs: dirs || [], extraEnv: env || {}, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings: cliSettings || {}, chrome: !!chrome });
     this.child = null;
     this.pending = new Map(); // our control request id -> resolve
     this.alive = false;
@@ -52,6 +52,8 @@ class ChatSession {
     // about in its Auto mode too, and the commit and PR attribution (attribution.js).
     const extra = { ...this.cliSettings, ...(this.askRules && this.askRules.length ? { permissions: { ask: this.askRules } } : {}) };
     if (Object.keys(extra).length) args.push('--settings', JSON.stringify(extra));
+    // Claude in Chrome: the browser tools, driving Chrome on this computer through its extension.
+    if (this.chrome) args.push('--chrome');
     if (this.model) args.push('--model', this.model);
     if (this.effort) args.push('--effort', this.effort);
     if (this.sessionId) args.push('--resume', this.sessionId);

@@ -4,6 +4,7 @@ Each release's notes, newest first. The release page on GitHub shows the same no
 
 ## 0.47.3
 
+- **Claude chats can use Chrome.** Settings → General → "Let Claude use Chrome" starts new Claude chats with Claude in Chrome, so Claude can open, read and click pages in Chrome on that computer, signed in as you there. On a server with Chrome on its desktop it's on unless you turn it off.
 - **Installing git-lfs on the server no longer gets in the way of other installs.** In 0.47.2 it ran alongside the container's own setup and could take apt's lock while that setup installed Chrome and Claude Code, which then failed. It now runs once setup has finished, and waits for the lock.
 
 ## 0.47.2

@@ -87,6 +87,12 @@ async function settingsGeneral(body, close) {
     state.settings = await desk.setSettings({ agentCredit: credit.checked });
     toast(credit.checked ? 'Agents can credit themselves in new chats.' : 'Agents leave themselves out of commits and PRs in new chats.');
   });
+  // Off by default: the browser tools load into every chat and use context.
+  const chrome = h('input', { type: 'checkbox', checked: !!s.claudeChrome });
+  chrome.addEventListener('change', async () => {
+    state.settings = await desk.setSettings({ claudeChrome: chrome.checked });
+    toast(chrome.checked ? 'New Claude chats can use Chrome.' : 'New Claude chats leave Chrome alone.');
+  });
   body.replaceChildren(
     h('h3', {}, 'General'),
     field('Theme', theme),
@@ -100,6 +106,17 @@ async function settingsGeneral(body, close) {
         {},
         h('b', {}, 'Steer Claude with messages you send while it works'),
         h('div', { class: 'muted small' }, 'In Desk, a message sent mid-turn goes straight into the running turn and Claude takes it in at its next step; other agents stop and take your message. Off, it waits in a queue and goes once the turn ends, as in Code. Alt+Enter still starts it in a chat of its own either way.')
+      )
+    ),
+    h(
+      'label',
+      { class: 'perm-toggle' },
+      chrome,
+      h(
+        'div',
+        {},
+        h('b', {}, 'Let Claude use Chrome'),
+        h('div', { class: 'muted small' }, "Claude can open, read and click pages in Chrome on this computer, signed in as you there, through the Claude in Chrome extension. It asks before it acts on a site you haven't allowed. Applies to new chats.")
       )
     ),
     h(

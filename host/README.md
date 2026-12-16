@@ -94,6 +94,8 @@ SWITCHDESK_REF=<release tag> bash /path/to/install.sh
 
 and copy `linuxserver/service.sh` to `/custom-services.d/switchdesk-host` before `/init` starts (in the compose file's entrypoint, say), so s6 runs it as `abc` with the same Claude Code sign-in as the desktop.
 
+When Google Chrome is installed there, Claude chats start with Claude in Chrome on (`SWITCHDESK_CLAUDE_CHROME=1`; set it to `0` to start them without it), so Claude can use the desktop's Chrome and its sign-ins. Chrome has to be open on the desktop with the Claude in Chrome extension signed in to the same claude.ai account as Claude Code. Settings → General → "Let Claude use Chrome" overrides it.
+
 ## Security
 
 The host runs commands as you, on a machine where Claude is signed in, so treat its address like an SSH port:
