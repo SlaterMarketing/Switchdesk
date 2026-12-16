@@ -236,7 +236,7 @@ function createWebServer({ appRoot, token, hooks, port = 7421, host = '127.0.0.1
             out.on('error', reject);
             req.on('error', reject);
           });
-          const dir = await importer.importProject({ projectsDir: hooks.projectsDir, name: url.searchParams.get('name'), archive: tmp, replace: url.searchParams.get('replace') === '1' });
+          const dir = await importer.importProject({ projectsDir: hooks.projectsDir, name: url.searchParams.get('name'), archive: tmp, replace: url.searchParams.get('replace') === '1', ...(url.searchParams.has('unwrap') ? { unwrap: url.searchParams.get('unwrap') === '1' } : {}) });
           if (hooks.imported) hooks.imported(dir, url.searchParams.get('from') || '');
           log(`web: imported ${url.searchParams.get('from') || url.searchParams.get('name')} into ${dir}`);
           return json(200, { path: dir });

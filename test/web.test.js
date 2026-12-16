@@ -236,6 +236,14 @@ test('a project and its Claude Code chats move onto the server, with their paths
   assert.equal(dir, path.join(projects, 'Boxli'));
   assert.equal(fs.readFileSync(path.join(dir, 'lib', 'a.js'), 'utf8'), 'x', 'the folder itself is unwrapped');
   assert.equal(await importProject({ projectsDir: projects, name: 'Boxli', archive }), path.join(projects, 'Boxli 2'), 'a second copy gets its own folder');
+  // Sent in parts with replace: a part holding only a same-named subfolder stays a subfolder.
+  const inner = path.join(tmp, 'inner');
+  fs.mkdirSync(path.join(inner, 'Boxli', '.git'), { recursive: true });
+  fs.writeFileSync(path.join(inner, 'Boxli', '.git', 'HEAD'), 'ref');
+  const part = path.join(tmp, 'part.tar.gz');
+  execFileSync('tar', ['-czf', part, '-C', inner, 'Boxli']);
+  const parts = await importProject({ projectsDir: path.join(tmp, 'p2'), name: 'Boxli', archive: part, replace: true });
+  assert.ok(fs.existsSync(path.join(parts, 'Boxli', '.git', 'HEAD')));
 
   const from = 'C:\\Users\\Willi\\Documents\\Boxli';
   const line = JSON.stringify({ cwd: from, input: { file_path: `${from}\\lib\\a.js` }, other: 'C:/Users/Willi/Documents/Boxli/x.js', sibling: `${from}Old\\b.js` });

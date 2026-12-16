@@ -33,12 +33,15 @@ function untar(archive, dir) {
   );
 }
 
-async function importProject({ projectsDir, name, archive, replace }) {
+async function importProject({ projectsDir, name, archive, replace, unwrap = !replace }) {
   const dir = await projectFolder(projectsDir, name, { replace });
+  const before = new Set(await fsp.readdir(dir));
   await untar(archive, dir);
-  // An archive of the folder itself (one top-level folder with the same name) is unwrapped.
+  // An archive of the folder itself (one top-level folder with the same name) is unwrapped, but
+  // only into a folder that was empty, and not when adding to a folder in parts (replace), where a
+  // part holding only a subfolder that shares the project's name must stay where it is.
   const top = await fsp.readdir(dir);
-  if (top.length === 1 && safeName(top[0]) === safeName(name) && (await fsp.stat(path.join(dir, top[0]))).isDirectory()) {
+  if (unwrap && before.size === 0 && top.length === 1 && safeName(top[0]) === safeName(name) && (await fsp.stat(path.join(dir, top[0]))).isDirectory()) {
     const inner = path.join(dir, top[0]);
     for (const f of await fsp.readdir(inner)) await fsp.rename(path.join(inner, f), path.join(dir, f));
     await fsp.rmdir(inner);
