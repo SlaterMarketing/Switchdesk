@@ -250,6 +250,25 @@ function createWebServer({ appRoot, token, hooks, port = 7421, host = '127.0.0.1
         const file = await importer.importSession({ claudeHome: hooks.claudeHome, cwd, from: url.searchParams.get('from') || '', id: url.searchParams.get('id'), data: await readBody(req, 512 * 1024 * 1024) });
         return json(200, { path: file });
       }
+      if (url.pathname === '/web/import/claude' && req.method === 'POST') {
+        const cwd = path.resolve(String(url.searchParams.get('cwd') || ''));
+        if (!url.searchParams.get('cwd') || !fs.existsSync(cwd)) return json(400, { error: 'Import the project first, then its Claude data with cwd set to where it went.' });
+        const tmp = path.join(os.tmpdir(), `sd-import-${crypto.randomBytes(6).toString('hex')}.tar.gz`);
+        try {
+          await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(tmp);
+            req.pipe(out);
+            out.on('finish', resolve);
+            out.on('error', reject);
+            req.on('error', reject);
+          });
+          const res = await importer.importClaudeData({ claudeHome: hooks.claudeHome, cwd, from: url.searchParams.get('from') || '', archive: tmp });
+          log(`web: imported ${res.files.length} Claude files for ${cwd}`);
+          return json(200, { path: res.dir, files: res.files.length });
+        } finally {
+          fsp.rm(tmp, { force: true }).catch(() => {});
+        }
+      }
       if (url.pathname === '/web/log' && req.method === 'POST') {
         const b = JSON.parse((await readBody(req, 16384)).toString('utf8') || '{}');
         log(`page ${String(b.w || '').slice(0, 40)} (${Number(b.width) || '?'}px, ${String(b.ua || '').slice(0, 120)}): ${String(b.text || '').slice(0, 2000)}`);

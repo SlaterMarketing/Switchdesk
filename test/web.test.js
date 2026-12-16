@@ -206,6 +206,21 @@ test('Switchdesk serves its own screen to a browser, and a second screen picks u
   assert.equal(JSON.parse(fs.readFileSync(JSON.parse(sess.text).path, 'utf8')).cwd, moved);
   assert.ok(JSON.parse(sess.text).path.startsWith(path.join(home, '.claude', 'projects')));
   assert.ok((await ipc('screen-one', 'settings:get')).projects.includes(moved), 'it shows in the project list');
+  const extra = path.join(tmp, 'extra');
+  fs.mkdirSync(path.join(extra, 's-1', 'subagents'), { recursive: true });
+  fs.mkdirSync(path.join(extra, 'memory'), { recursive: true });
+  fs.writeFileSync(path.join(extra, 's-1', 'subagents', 'agent-1.jsonl'), JSON.stringify({ cwd: 'C:\\Users\\me\\site' }) + '\n');
+  fs.writeFileSync(path.join(extra, 'memory', 'MEMORY.md'), 'notes');
+  fs.symlinkSync('MEMORY.md', path.join(extra, 'memory', 'link'));
+  const extraTar = path.join(tmp, 'extra.tar.gz');
+  execFileSync('tar', ['-czf', extraTar, '-C', extra, '.']);
+  const cl = await request(port, 'POST', `/web/import/claude?cwd=${encodeURIComponent(moved)}&from=${encodeURIComponent('C:\\Users\\me\\site')}`, { headers: bearer, body: fs.readFileSync(extraTar) });
+  assert.equal(cl.status, 200, cl.text);
+  const claudeDir = JSON.parse(cl.text).path;
+  assert.equal(JSON.parse(cl.text).files, 2, 'plain files only, not links');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(claudeDir, 's-1', 'subagents', 'agent-1.jsonl'), 'utf8')).cwd, moved);
+  assert.equal(fs.readFileSync(path.join(claudeDir, 'memory', 'MEMORY.md'), 'utf8'), 'notes');
+  assert.ok(fs.existsSync(path.join(claudeDir, 's-1.jsonl')), 'the chat sent before is still there');
 });
 
 test('a project and its Claude Code chats move onto the server, with their paths changed', async () => {

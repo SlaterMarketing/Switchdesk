@@ -70,4 +70,37 @@ async function importSession({ claudeHome, cwd, from, id, data }) {
   return file;
 }
 
-module.exports = { importProject, importSession, rewritePaths, claudeProjectDir, safeName };
+// The rest of a folder's Claude Code data (subagent chats under <session id>/subagents, the memory
+// folder and so on), as a .tar.gz of the contents of its ~/.claude/projects/<folder>: unpacked to a
+// scratch folder, then only plain files are moved into the new folder's place, with the old path in
+// text files changed to the new one. Nothing outside that place can be written.
+async function importClaudeData({ claudeHome, cwd, from, archive }) {
+  const dest = claudeProjectDir(claudeHome, cwd);
+  const scratch = await fsp.mkdtemp(path.join(require('os').tmpdir(), 'sd-claude-'));
+  const written = [];
+  try {
+    await untar(archive, scratch);
+    const walk = async (dir, rel) => {
+      for (const ent of await fsp.readdir(dir, { withFileTypes: true })) {
+        const src = path.join(dir, ent.name);
+        const r = path.join(rel, ent.name);
+        const st = await fsp.lstat(src); // not the Dirent: links must never be followed
+        if (st.isDirectory()) await walk(src, r);
+        else if (st.isFile()) {
+          const out = path.join(dest, r);
+          if (!out.startsWith(dest + path.sep)) continue;
+          await fsp.mkdir(path.dirname(out), { recursive: true });
+          if (/\.(jsonl|json|md|txt)$/i.test(ent.name)) await fsp.writeFile(out, rewritePaths(await fsp.readFile(src, 'utf8'), from, cwd));
+          else await fsp.copyFile(src, out);
+          written.push(r.split(path.sep).join('/'));
+        }
+      }
+    };
+    await walk(scratch, '');
+  } finally {
+    fsp.rm(scratch, { recursive: true, force: true }).catch(() => {});
+  }
+  return { dir: dest, files: written };
+}
+
+module.exports = { importProject, importSession, importClaudeData, rewritePaths, claudeProjectDir, safeName };

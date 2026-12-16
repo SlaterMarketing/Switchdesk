@@ -4,7 +4,7 @@ Each release's notes, newest first. The release page on GitHub shows the same no
 
 ## 0.47.1
 
-- **Move your projects onto Switchdesk on a server.** Switchdesk on a server takes a project folder from another computer, with its Claude Code chats, and puts them where it can work on them: the folder in its projects folder and listed in Desk's projects, and the chats under Chats, ready to carry on there. See host/README.md.
+- **Move your projects onto Switchdesk on a server.** Switchdesk on a server takes a project folder from another computer, with its Claude Code chats, and puts them where it can work on them: the folder in its projects folder and listed in Desk's projects, and the chats under Chats, ready to carry on there. The rest of each folder's Claude Code data comes too: its chats' subagents and its Claude memory. See host/README.md.
 
 ## 0.47.0
 
