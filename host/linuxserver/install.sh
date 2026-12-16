@@ -21,7 +21,7 @@ if [ ! -x "$NODE_DIR/bin/node" ] || [ "$("$NODE_DIR/bin/node" -p 'process.versio
   ver="$(curl -fsSL https://nodejs.org/dist/index.json | grep -o "\"version\":\"v${NODE_MAJOR}\.[0-9.]*\"" | head -1 | cut -d'"' -f4)"
   log "installing Node $ver"
   rm -rf "$NODE_DIR" && mkdir -p "$NODE_DIR"
-  curl -fsSL "https://nodejs.org/dist/$ver/node-$ver-linux-$arch.tar.xz" | tar -xJ -C "$NODE_DIR" --strip-components=1
+  curl -fsSL "https://nodejs.org/dist/$ver/node-$ver-linux-$arch.tar.gz" | tar -xz -C "$NODE_DIR" --strip-components=1
 fi
 
 # Switchdesk's source at REF: only what the host runs (bin/ and src/), no npm packages needed.
