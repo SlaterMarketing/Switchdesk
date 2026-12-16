@@ -26,6 +26,16 @@ if [ ! -x "$NODE_DIR/bin/node" ] || [ "$("$NODE_DIR/bin/node" -p 'process.versio
 fi
 export PATH="$NODE_DIR/bin:$PATH"
 
+# Tools projects need that the image lacks (git-lfs, for repos that keep big files in LFS). The
+# container's own system is reset when it is recreated, so they are put back on every start.
+PACKAGES="${SWITCHDESK_APT_PACKAGES-git-lfs}"
+missing=""
+for p in $PACKAGES; do dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"; done
+if [ -n "$missing" ]; then
+  log "installing$missing"
+  apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $missing >/dev/null || log "couldn't install$missing"
+fi
+
 # Already at this REF: nothing to do (a restart stays quick).
 if [ -f "$APP/.ref" ] && [ "$(cat "$APP/.ref")" = "$REF" ] && [ -x "$APP/node_modules/.bin/electron" ]; then
   log "already at $REF"

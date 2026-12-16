@@ -5,6 +5,7 @@ Each release's notes, newest first. The release page on GitHub shows the same no
 ## 0.47.2
 
 - **Moving a project in parts keeps its folders where they were.** When a project was sent to Switchdesk on a server in several parts, a part that held only a folder with the project's own name (like BuzzOff/BuzzOff) was unpacked one level up. Parts now land exactly as sent.
+- **Git LFS on the server.** The linuxserver install script now installs git-lfs (and any packages in `SWITCHDESK_APT_PACKAGES`) on every start, so repos that keep big files in LFS work there.
 
 ## 0.47.1
 
