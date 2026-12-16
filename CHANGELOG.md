@@ -2,10 +2,14 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.47.3
+
+- **Installing git-lfs on the server no longer gets in the way of other installs.** In 0.47.2 it ran alongside the container's own setup and could take apt's lock while that setup installed Chrome and Claude Code, which then failed. It now runs once setup has finished, and waits for the lock.
+
 ## 0.47.2
 
 - **Moving a project in parts keeps its folders where they were.** When a project was sent to Switchdesk on a server in several parts, a part that held only a folder with the project's own name (like BuzzOff/BuzzOff) was unpacked one level up. Parts now land exactly as sent.
-- **Git LFS on the server.** The linuxserver install script now installs git-lfs (and any packages in `SWITCHDESK_APT_PACKAGES`) on every start, so repos that keep big files in LFS work there.
+- **Git LFS on the server.** Switchdesk's service script now installs git-lfs (and any packages in `SWITCHDESK_APT_PACKAGES`) on every start, so repos that keep big files in LFS work there.
 
 ## 0.47.1
 
