@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const cli = require('./claude-cli');
 const { RpcPeer } = require('./jsonrpc');
+const { commandLine } = require('./winspawn');
 const { ClaudeShape, plainCommand, dirsNote, stripAppNotes, chatTitle } = require('./agent-events');
 
 const isWin = process.platform === 'win32';
@@ -34,17 +35,30 @@ function sandboxPolicy(mode, cwd, dirs = [], unrestricted = false) {
     : { type: 'workspaceWrite', writableRoots: [cwd, ...dirs], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
 }
 
-// Codex takes MCP servers as config overrides (TOML values; JSON strings and arrays are valid TOML).
+// A TOML value for a `-c` override. Strings are TOML literal strings ('...'), so Windows paths keep
+// their backslashes as they are and no double quotes have to survive the trip through cmd.exe. A
+// string that can't be a literal string (it holds a ' or a line break) falls back to a JSON string,
+// which is also valid TOML.
+function tomlValue(v) {
+  if (Array.isArray(v)) return `[${v.map(tomlValue).join(', ')}]`;
+  const s = String(v);
+  return /['\r\n]/.test(s) ? JSON.stringify(s) : `'${s}'`;
+}
+
+// Codex takes MCP servers as config overrides.
 function mcpArgs(mcp) {
   if (!mcp) return [];
   const k = `mcp_servers.${mcp.name.replace(/-/g, '_')}`;
-  const out = ['-c', `${k}.command=${JSON.stringify(mcp.command)}`, '-c', `${k}.args=${JSON.stringify(mcp.args)}`];
-  for (const [n, v] of Object.entries(mcp.env || {})) out.push('-c', `${k}.env.${n}=${JSON.stringify(v)}`);
+  const out = ['-c', `${k}.command=${tomlValue(mcp.command)}`, '-c', `${k}.args=${tomlValue(mcp.args || [])}`];
+  for (const [n, v] of Object.entries(mcp.env || {})) out.push('-c', `${k}.env.${n}=${tomlValue(v)}`);
   return out;
 }
 
+// codex.cmd (the npm install) has to run through cmd.exe, which mangles arguments unless they are
+// quoted and escaped for it (winspawn.js).
 function spawnCodex(bin, args, opts) {
-  return spawn(bin, args, { ...opts, shell: isWin && /\.(cmd|bat)$/i.test(bin), windowsHide: true });
+  if (isWin && /\.(cmd|bat)$/i.test(bin)) return spawn(commandLine(bin, args), { ...opts, shell: true, windowsHide: true });
+  return spawn(bin, args, { ...opts, windowsHide: true });
 }
 
 class CodexSession {
@@ -319,4 +333,4 @@ function codexHistory(bin, extraEnv, threadId) {
   });
 }
 
-module.exports = { CodexSession, codexStatus, codexModels, codexSessions, codexHistory };
+module.exports = { CodexSession, codexStatus, codexModels, codexSessions, codexHistory, mcpArgs };

@@ -5,6 +5,7 @@ Each release's notes, newest first. The release page on GitHub shows the same no
 ## 0.46.0
 
 - **Choose whether messages steer or queue in Desk.** Settings → General has a new switch, **Steer Claude with messages you send while it works**, on by default. On, a message you send while Claude works goes into the running turn and Claude takes it in at its next step, as in 0.43.0. Off, Desk queues it like Code does: it waits its turn, you can edit or remove it, and Enter in the empty box sends it now. Alt+Enter still starts a message in a chat of its own either way. It takes effect straight away, even on a chat that's already working.
+- **Codex starts again on Windows.** With the Preview tools on (the default), every Codex chat on Windows stopped at once with "invalid type: string, expected a sequence in `mcp_servers.switchdesk_preview.args`". Windows was stripping the quotes from the settings Switchdesk hands Codex for its Preview tools. They're now written in a form that gets through unchanged, and paths with spaces in them (a Windows username like "Jo Smith") get through whole too. ([#18](https://github.com/slatermarketing/switchdesk/issues/18))
 
 ## 0.45.0
 
