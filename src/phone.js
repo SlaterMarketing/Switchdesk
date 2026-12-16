@@ -34,12 +34,14 @@ const same = (a, b) => {
 const cookieOf = (req) => (/(?:^|;\s*)sd=([^;]+)/.exec(req.headers.cookie || '') || [])[1];
 
 // ask(what, args) answers from the windows: 'state', 'send' { chat, text }, 'answer' { chat, card, choice }, 'new' { text }.
+// Lax, not Strict: a sign-in link tapped in another app is a cross-site visit, and with Strict the
+// phone's browser drops the cookie on the redirect. Changes still need the page's own header.
 // Switchdesk Host (host/host.js) serves the same page and API from a server, where Switchdesk on
 // your computer signs in with the token as a bearer token instead of the cookie, and the page is
 // reached over HTTPS (secureCookie).
 function createPhoneServer({ ask, token, port = 0, host = '0.0.0.0', secureCookie = false }) {
   let pair = null; // { code, until, tries }
-  const signInCookie = `sd=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${secureCookie ? '; Secure' : ''}`;
+  const signInCookie = `sd=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000${secureCookie ? '; Secure' : ''}`;
   const newPairCode = () => {
     pair = { code: String(crypto.randomInt(0, 1e6)).padStart(6, '0'), until: Date.now() + 10 * 60e3, tries: 0 };
     return { code: pair.code, until: pair.until };
