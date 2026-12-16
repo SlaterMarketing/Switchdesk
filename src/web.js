@@ -171,6 +171,7 @@ function createWebServer({ appRoot, token, hooks, port = 7421, host = '127.0.0.1
       const signedIn = same(cookieOf(req), token) || (bearer !== undefined && same(bearer, token));
       if (!signedIn) {
         if (url.pathname === '/' || url.pathname === '/index.html') return res.writeHead(403, { 'content-type': 'text/html; charset=utf-8' }).end(signInPage(''));
+        log(`web: ${req.method} ${url.pathname}: not signed in (no or old cookie)`);
         return json(403, { error: 'Sign in again.' });
       }
       // Changes only from the page itself (a header another site's form can't send).
@@ -220,6 +221,11 @@ function createWebServer({ appRoot, token, hooks, port = 7421, host = '127.0.0.1
         const file = path.join(dir, name);
         await fsp.writeFile(file, await readBody(req, 200 * 1024 * 1024));
         return json(200, { path: file });
+      }
+      if (url.pathname === '/web/log' && req.method === 'POST') {
+        const b = JSON.parse((await readBody(req, 16384)).toString('utf8') || '{}');
+        log(`page ${String(b.w || '').slice(0, 40)} (${Number(b.width) || '?'}px, ${String(b.ua || '').slice(0, 120)}): ${String(b.text || '').slice(0, 2000)}`);
+        return json(200, {});
       }
       if (url.pathname === '/web/windows') return json(200, { windows: hooks.windows() });
       if (url.pathname === '/web/dirs') {

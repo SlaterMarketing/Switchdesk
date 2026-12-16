@@ -51,7 +51,8 @@
       location.reload();
       throw new Error('Signed out.');
     }
-    const body = await r.json().catch(() => ({ error: `The server answered ${r.status}.` }));
+    const body = await r.json().catch(() => ({ error: `The server answered ${r.status}${r.redirected ? ' (redirected: is the sign-in in front of it asking again?)' : ''}.` }));
+    if (!r.ok) report(`ipc ${channel}: HTTP ${r.status} ${r.url}`);
     if (body.error) throw new Error(body.error);
     return decode(body.value);
   }
@@ -111,6 +112,24 @@
     };
   }
   connect();
+
+  // Errors on the page go to the server's log (and show here), so a screen that breaks can be fixed.
+  const report = (text) => {
+    try {
+      fetch('/web/log', { method: 'POST', headers: { 'content-type': 'application/json', 'x-switchdesk': '1' }, body: JSON.stringify({ w: win, text: String(text).slice(0, 2000), ua: navigator.userAgent, width: innerWidth }) });
+    } catch {}
+  };
+  window.addEventListener('error', (e) => {
+    if (e.message === 'Canceled' || e.message === 'ResizeObserver loop completed with undelivered notifications.') return;
+    report(`${e.message} at ${e.filename}:${e.lineno}:${e.colno}`);
+    showBanner(`Something broke on this page: ${e.message}`);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const r = e.reason;
+    if (r && (r.message === 'Canceled' || r.name === 'Canceled')) return;
+    report(`Unhandled: ${(r && (r.stack || r.message)) || r}`);
+  });
+  window.__sdReport = report;
 
   // ---- what only the browser can do
   const answer = (id, value) => invoke('web:answer', id, value).catch(() => {});
