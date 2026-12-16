@@ -32,6 +32,7 @@ rm -rf "$APP.new" && mkdir -p "$APP.new"
 cp -r "$tmp/bin" "$tmp/src" "$tmp/package.json" "$APP.new/"
 rm -rf "$tmp" "$APP" && mv "$APP.new" "$APP"
 mkdir -p /config/projects /config/.switchdesk-host
-chown -R abc:abc "$APP" "$NODE_DIR" /config/projects /config/.switchdesk-host
+# By number: run before /init, abc still has its image UID, and /init gives it PUID/PGID.
+chown -R "${PUID:-1000}:${PGID:-1000}" "$APP" "$NODE_DIR" /config/projects /config/.switchdesk-host
 chmod 700 /config/.switchdesk-host
 log "ready: Switchdesk Host $("$NODE_DIR/bin/node" "$APP/bin/switchdesk-host.js" --version) ($REF)"

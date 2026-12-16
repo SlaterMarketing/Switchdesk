@@ -50,7 +50,7 @@ function settings() {
   try {
     return JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8'));
   } catch (e) {
-    if (e.code !== 'ENOENT') log(`settings.json isn't valid JSON, so the defaults are used: ${e.message}`);
+    if (e.code !== 'ENOENT') log(`Couldn't read settings.json, so the defaults are used: ${e.message}`);
     return {};
   }
 }
