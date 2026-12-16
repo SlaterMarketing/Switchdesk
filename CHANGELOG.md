@@ -2,6 +2,11 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.47.2
+
+- **Moving a project in parts keeps its folders where they were.** When a project was sent to Switchdesk on a server in several parts, a part that held only a folder with the project's own name (like BuzzOff/BuzzOff) was unpacked one level up. Parts now land exactly as sent.
+- **Git LFS on the server.** The linuxserver install script now installs git-lfs (and any packages in `SWITCHDESK_APT_PACKAGES`) on every start, so repos that keep big files in LFS work there.
+
 ## 0.47.1
 
 - **Move your projects onto Switchdesk on a server.** Switchdesk on a server takes a project folder from another computer, with its Claude Code chats, and puts them where it can work on them: the folder in its projects folder and listed in Desk's projects, and the chats under Chats, ready to carry on there. The rest of each folder's Claude Code data comes too: its chats' subagents and its Claude memory. See host/README.md.
