@@ -2,6 +2,12 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## Unreleased
+
+- **Scheduled tasks run on Switchdesk on a server, with no screen open.** In a browser tab the page's timer only ran while the tab was open, so a server now runs the ⏲ scheduled tasks itself. Each run is a chat in its folder, listed under Chats when it's done, and **Run now** starts one on the server. Nobody is there to answer, so whatever would ask is told no and the agent says so in its summary. A task can bring Claude Code settings of its own (`settingsFile`). See host/README.md.
+- **Every hour between two times.** Every few hours can now keep to a window, such as every hour from 06:43 to 17:43 on weekdays.
+- **Times keep to your clock.** A scheduled task's times are on the clock of whoever set it up, also when a server in another time zone runs it, and across clock changes.
+
 ## 0.47.3
 
 - **Claude chats can use Chrome.** Settings → General → "Let Claude use Chrome" starts new Claude chats with Claude in Chrome, so Claude can open, read and click pages in Chrome on that computer, signed in as you there. On a server with Chrome on its desktop it's on unless you turn it off.

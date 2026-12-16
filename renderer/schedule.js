@@ -1,37 +1,29 @@
-/* global $, h, state, desk, toast, modal, chats, activeChat, createChat, switchChat, renderChatTabs, appendChat, send, compareChoices, agentOf, agentInfo, agentLabel, queueSaveWorkspace, git */
+/* global $, h, state, desk, toast, modal, chats, activeChat, createChat, switchChat, renderChatTabs, appendChat, send, compareChoices, agentOf, agentInfo, agentLabel, queueSaveWorkspace, git, scheduleTime */
 'use strict';
 
 // ------------------------------------------------------------------ scheduled tasks
 //
-// A prompt that runs on its own on a schedule (every morning, weekdays, every few hours) in this
-// folder, while Switchdesk is open. Each run is a new chat, in its own copy of the folder when it's a
-// git repo, so it never changes your files until you merge. A run missed while the app was closed
-// happens once when the folder next opens.
+// A prompt that runs on its own on a schedule (every morning, weekdays, every few hours, or every
+// hour between two times) in this folder, while Switchdesk is open. Each run is a new chat, in its
+// own copy of the folder when it's a git repo, so it never changes your files until you merge. A run
+// missed while the app was closed happens once when the folder next opens.
+//
+// Switchdesk on a server runs them itself (main.js), with or without a screen open: this page then
+// only lists and edits them, and Run now asks the server.
 
 const SCHEDULE_TICK = 30 * 1000;
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 let scheduleTimer = null;
 const scheduleStarting = new Set(); // schedule ids whose run is being set up
-const isRunning = (id) => scheduleStarting.has(id) || chats.some((c) => c.scheduled === id && (c.busy || c.making));
+const isRunning = (id) =>
+  scheduleStarting.has(id) || chats.some((c) => c.scheduled === id && (c.busy || c.making)) || (onServer() && (state.settings.schedules || []).some((s) => s.id === id && s.running));
 
 const schedules = () => (state.settings.schedules || []).filter((s) => state.folder && s.folder === folderId());
 
-// When a schedule is next due, after the run at (or the creation time) `from`.
-function nextRun(s, from = s.lastRun || s.created) {
-  if (s.every === 'hours') return from + Math.max(1, s.hours || 1) * 3600e3;
-  const [hh, mm] = String(s.time || '09:00').split(':').map((x) => parseInt(x, 10) || 0);
-  const d = new Date(from);
-  d.setSeconds(0, 0);
-  d.setHours(hh, mm);
-  if (d.getTime() <= from) d.setDate(d.getDate() + 1);
-  while (s.every === 'weekdays' && (d.getDay() === 0 || d.getDay() === 6)) d.setDate(d.getDate() + 1);
-  return d.getTime();
-}
-
-function describeSchedule(s) {
-  if (s.every === 'hours') return s.hours > 1 ? `Every ${s.hours} hours` : 'Every hour';
-  return `${s.every === 'weekdays' ? 'Weekdays' : 'Every day'} at ${s.time}`;
-}
+// When a schedule is next due, and how it reads (schedule-time.js, shared with the server).
+const nextRun = (s, from) => scheduleTime.nextRun(s, from);
+const describeSchedule = (s) => scheduleTime.describeSchedule(s);
+const onServer = () => !!(state.settings && state.settings.schedulesOnServer);
 
 function whenText(t) {
   const d = new Date(t);
@@ -55,7 +47,7 @@ async function updateSchedule(id, patch) {
 
 // Every half minute: start whatever is due in this folder.
 function checkSchedules() {
-  if (!state.folder) return;
+  if (!state.folder || onServer()) return;
   const now = Date.now();
   for (const s of schedules()) if (s.enabled !== false && !isRunning(s.id) && nextRun(s) <= now) runSchedule(s);
 }
@@ -74,6 +66,10 @@ function schedulesFolderOpened() {
 
 async function runSchedule(s) {
   if (isRunning(s.id)) return;
+  if (onServer()) {
+    const r = await desk.runSchedule(s.id);
+    return toast(r && r.error ? r.error : `Started "${s.title}" on the server. It shows under Chats when it's done.`);
+  }
   scheduleStarting.add(s.id);
   // Marked as run up front, so a slow start or a crash doesn't run it twice.
   await updateSchedule(s.id, { lastRun: Date.now() });
@@ -117,6 +113,7 @@ function scheduleDone(chat, failed) {
 // The list of this folder's schedules, with a form to add or edit one.
 async function openSchedules(editing) {
   if (!state.folder) return toast('Open a folder first.');
+  state.settings = await desk.getSettings(); // the server may have run some since
   const choices = await compareChoices();
   const body = h('div', { class: 'body schedules' });
   const close = modal([body]);
@@ -141,7 +138,13 @@ async function openSchedules(editing) {
     });
     body.replaceChildren(
       h('h3', {}, 'Scheduled tasks'),
-      h('p', { class: 'muted small' }, `Prompts that run on their own in ${state.folder.name} while Switchdesk is open. Each run is a new chat; one missed while the app was closed runs when you next open the folder.`),
+      h(
+        'p',
+        { class: 'muted small' },
+        onServer()
+          ? `Prompts that run on their own in ${state.folder.name} on this server, whether or not a screen is open. Each run is a new chat, listed under Chats.`
+          : `Prompts that run on their own in ${state.folder.name} while Switchdesk is open. Each run is a new chat; one missed while the app was closed runs when you next open the folder.`
+      ),
       ...(rows.length ? rows : [h('div', { class: 'muted' }, 'None yet.')]),
       h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Close'), h('button', { class: 'btn primary', onclick: () => form() }, '＋ New scheduled task'))
     );
@@ -156,9 +159,15 @@ async function openSchedules(editing) {
     const time = h('input', { type: 'time', value: s ? s.time || '09:00' : '09:00' });
     const hours = h('input', { type: 'number', min: 1, max: 168, value: s ? s.hours || 4 : 4, style: 'width:5em' });
     const hoursRow = h('label', { class: 'inline' }, 'every ', hours, ' hours');
+    // Every few hours can keep to a window: from one time until another, weekdays only if wanted.
+    const start = h('input', { type: 'time', value: s && s.start ? s.start : '' });
+    const end = h('input', { type: 'time', value: s && s.end ? s.end : '' });
+    const weekdaysOnly = h('input', { type: 'checkbox', checked: !!(s && s.weekdaysOnly) });
+    const windowRow = h('div', { class: 'schedule-when' }, h('span', { class: 'muted small' }, 'Between'), start, h('span', { class: 'muted small' }, 'and'), end, h('label', { class: 'check' }, weekdaysOnly, ' weekdays only'));
     const sync = () => {
       time.classList.toggle('hidden', every.value === 'hours');
       hoursRow.classList.toggle('hidden', every.value !== 'hours');
+      windowRow.classList.toggle('hidden', every.value !== 'hours');
     };
     every.addEventListener('change', sync);
     sync();
@@ -180,6 +189,11 @@ async function openSchedules(editing) {
         every: every.value,
         time: time.value || '09:00',
         hours: Math.max(1, parseInt(hours.value, 10) || 1),
+        start: every.value === 'hours' && start.value ? start.value : undefined,
+        end: every.value === 'hours' && end.value ? end.value : undefined,
+        weekdaysOnly: every.value === 'hours' && weekdaysOnly.checked ? true : undefined,
+        // Times are on the clock of whoever set it up, also when a server in another zone runs it.
+        timeZone: (s && s.timeZone) || scheduleTime.localZone() || undefined,
         agent: c.id,
         agentAccount: c.account && c.account !== 'default' ? c.account : undefined,
         mode: mode.value,
@@ -190,7 +204,7 @@ async function openSchedules(editing) {
         lastChat: s ? s.lastChat : undefined,
       };
       // A changed schedule counts from now, so editing it doesn't set it off.
-      if (s && (s.every !== next.every || s.time !== next.time || s.hours !== next.hours)) next.lastRun = Date.now();
+      if (s && ['every', 'time', 'hours', 'start', 'end', 'weekdaysOnly'].some((k) => s[k] !== next[k])) next.lastRun = Date.now();
       await saveSchedules(s ? schedules().map((x) => (x.id === s.id ? next : x)) : [...schedules(), next]);
       toast(`Scheduled. Next run ${whenText(nextRun(next))}.`);
       list();
@@ -200,6 +214,7 @@ async function openSchedules(editing) {
       title,
       prompt,
       h('div', { class: 'schedule-when' }, every, time, hoursRow),
+      windowRow,
       h('div', { class: 'schedule-when' }, h('span', { class: 'muted small' }, 'Agent'), agent, mode),
       h('label', { class: 'check' }, copy, ' Work in its own copy of the folder (merge what you like afterwards)'),
       h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: list }, 'Back'), save)
