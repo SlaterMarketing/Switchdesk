@@ -2977,6 +2977,14 @@ async function startServing() {
       handlers: ipcHandlers,
       attach,
       home: os.homedir(),
+      projectsDir: env.SWITCHDESK_PROJECTS || path.join(os.homedir(), 'projects'),
+      claudeHome: path.join(os.homedir(), '.claude'),
+      // A project moved here from another computer shows in Recent and the project switcher.
+      imported: (dir) => {
+        settings.projects = [...(settings.projects || []).filter((f) => f !== dir), dir].slice(-100);
+        settings.recentFolders = [dir, ...(settings.recentFolders || []).filter((f) => f !== dir)].slice(0, 10);
+        saveSettings();
+      },
       uploadsDir: path.join(dataDir, 'uploads'),
       modelsDir: () => codebase.modelsDir(),
       windows: () =>
