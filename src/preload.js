@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('desk', {
   keepAwake: call('keep-awake'),
   handoff: { status: call('handoff:status'), add: call('handoff:add') },
   phone: { status: call('phone:status'), set: call('phone:set'), newCode: call('phone:new-code'), tailscaleOnly: call('phone:tailscale-only'), pairCode: call('phone:pair-code'), onRequest: on('phone-request'), answer: call('phone:answer') },
+  servers: { list: call('servers:list'), add: call('servers:add'), remove: call('servers:remove'), state: call('servers:state'), call: call('servers:call') },
   reportProblem: call('report:problem'),
   onSetupLog: on('setup-log'),
   onLoginUrl: on('setup-login-url'),
