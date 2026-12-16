@@ -15,7 +15,7 @@ const TOKEN = 'test-web-token-1234567890';
 
 function request(port, method, url, { body, cookie, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
-    const data = body === undefined ? null : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+    const data = body === undefined ? null : Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
     const req = http.request({ host: '127.0.0.1', port, method, path: url, headers: { ...(cookie ? { cookie } : {}), ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}), ...headers } }, (res) => {
       const parts = [];
       res.on('data', (c) => parts.push(c));
@@ -89,6 +89,7 @@ test('Switchdesk serves its own screen to a browser, and a second screen picks u
     SWITCHDESK_WEB_TOKEN: TOKEN,
     SWITCHDESK_WEB_PORT: '0',
     SWITCHDESK_WEB_BIND: '127.0.0.1',
+    SWITCHDESK_PROJECTS: path.join(tmp, 'projects'),
     ELECTRON_DISABLE_SECURITY_WARNINGS: '1',
   };
   delete env.NODE_OPTIONS;
@@ -187,4 +188,50 @@ test('Switchdesk serves its own screen to a browser, and a second screen picks u
   const saved = JSON.parse(up.text).path;
   assert.equal(fs.readFileSync(saved, 'utf8'), 'some notes');
   assert.equal(path.basename(saved), 'notes.txt');
+
+  // A project from another computer, sent by a script with the token: it lands in the projects
+  // folder and its chats where Claude Code looks for them.
+  const archive = path.join(tmp, 'site.tar.gz');
+  fs.mkdirSync(path.join(tmp, 'pack', 'site'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'pack', 'site', 'index.html'), '<h1>hi</h1>');
+  execFileSync('tar', ['-czf', archive, '-C', path.join(tmp, 'pack'), 'site']);
+  const bearer = { authorization: `Bearer ${TOKEN}`, 'x-switchdesk': '1', 'content-type': 'application/gzip' };
+  const imp = await request(port, 'POST', `/web/import/project?name=site&from=${encodeURIComponent('C:\\Users\\me\\site')}`, { headers: bearer, body: fs.readFileSync(archive) });
+  assert.equal(imp.status, 200, imp.text);
+  const moved = JSON.parse(imp.text).path;
+  assert.equal(moved, path.join(tmp, 'projects', 'site'));
+  assert.equal(fs.readFileSync(path.join(moved, 'index.html'), 'utf8'), '<h1>hi</h1>');
+  const sess = await request(port, 'POST', `/web/import/session?cwd=${encodeURIComponent(moved)}&from=${encodeURIComponent('C:\\Users\\me\\site')}&id=s-1`, { headers: bearer, body: JSON.stringify({ cwd: 'C:\\Users\\me\\site' }) + '\n' });
+  assert.equal(sess.status, 200, sess.text);
+  assert.equal(JSON.parse(fs.readFileSync(JSON.parse(sess.text).path, 'utf8')).cwd, moved);
+  assert.ok(JSON.parse(sess.text).path.startsWith(path.join(home, '.claude', 'projects')));
+  assert.ok((await ipc('screen-one', 'settings:get')).projects.includes(moved), 'it shows in the project list');
+});
+
+test('a project and its Claude Code chats move onto the server, with their paths changed', async () => {
+  const { importProject, importSession, rewritePaths, claudeProjectDir } = require('../src/importer');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sd-import-'));
+  const src = path.join(tmp, 'src', 'Boxli');
+  fs.mkdirSync(path.join(src, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(src, 'lib', 'a.js'), 'x');
+  const archive = path.join(tmp, 'boxli.tar.gz');
+  execFileSync('tar', ['-czf', archive, '-C', path.join(tmp, 'src'), 'Boxli']);
+  const projects = path.join(tmp, 'projects');
+  const dir = await importProject({ projectsDir: projects, name: 'Boxli', archive });
+  assert.equal(dir, path.join(projects, 'Boxli'));
+  assert.equal(fs.readFileSync(path.join(dir, 'lib', 'a.js'), 'utf8'), 'x', 'the folder itself is unwrapped');
+  assert.equal(await importProject({ projectsDir: projects, name: 'Boxli', archive }), path.join(projects, 'Boxli 2'), 'a second copy gets its own folder');
+
+  const from = 'C:\\Users\\Willi\\Documents\\Boxli';
+  const line = JSON.stringify({ cwd: from, input: { file_path: `${from}\\lib\\a.js` }, other: 'C:/Users/Willi/Documents/Boxli/x.js', sibling: `${from}Old\\b.js` });
+  const out = JSON.parse(rewritePaths(line, from, dir));
+  assert.equal(out.cwd, dir);
+  assert.equal(out.input.file_path, `${dir}/lib/a.js`);
+  assert.equal(out.other, `${dir}/x.js`);
+  assert.equal(out.sibling, `${from}Old\\b.js`, 'a folder whose name only starts the same is left alone');
+
+  const file = await importSession({ claudeHome: path.join(tmp, '.claude'), cwd: dir, from, id: 'abc-123', data: Buffer.from(line + '\n') });
+  assert.equal(file, path.join(claudeProjectDir(path.join(tmp, '.claude'), dir), 'abc-123.jsonl'));
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).cwd, dir);
+  await assert.rejects(importSession({ claudeHome: tmp, cwd: dir, from, id: '../evil', data: Buffer.from('') }));
 });

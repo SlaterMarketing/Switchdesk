@@ -2,6 +2,10 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.47.1
+
+- **Move your projects onto Switchdesk on a server.** Switchdesk on a server takes a project folder from another computer, with its Claude Code chats, and puts them where it can work on them: the folder in its projects folder and listed in Desk's projects, and the chats under Chats, ready to carry on there. See host/README.md.
+
 ## 0.47.0
 
 - **The whole of Switchdesk, from any browser, running on your server.** Start Switchdesk on a server with `--serve` and it runs with no windows, serving its own screen to your browsers: every project, chat, file, setting and past Claude Code session on that server, the same app as on your computer. Each screen is a window that lives on the server, so closing a tab or putting your phone down leaves its chats working, and opening it again brings them back mid-reply, with what they're waiting on you for. A second device opening the same folder joins that window. See host/README.md.

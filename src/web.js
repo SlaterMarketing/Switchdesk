@@ -10,6 +10,8 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
+const importer = require('./importer');
 
 const same = (a, b) => {
   const x = Buffer.from(String(a || ''));
@@ -220,6 +222,32 @@ function createWebServer({ appRoot, token, hooks, port = 7421, host = '127.0.0.1
         await fsp.mkdir(dir, { recursive: true });
         const file = path.join(dir, name);
         await fsp.writeFile(file, await readBody(req, 200 * 1024 * 1024));
+        return json(200, { path: file });
+      }
+      // Moving projects here from another computer (importer.js): a folder as a .tar.gz, then its
+      // Claude Code chats one by one. Bearer-token callers (a script on that computer) can use these.
+      if (url.pathname === '/web/import/project' && req.method === 'POST') {
+        const tmp = path.join(os.tmpdir(), `sd-import-${crypto.randomBytes(6).toString('hex')}.tar.gz`);
+        try {
+          await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(tmp);
+            req.pipe(out);
+            out.on('finish', resolve);
+            out.on('error', reject);
+            req.on('error', reject);
+          });
+          const dir = await importer.importProject({ projectsDir: hooks.projectsDir, name: url.searchParams.get('name'), archive: tmp, replace: url.searchParams.get('replace') === '1' });
+          if (hooks.imported) hooks.imported(dir, url.searchParams.get('from') || '');
+          log(`web: imported ${url.searchParams.get('from') || url.searchParams.get('name')} into ${dir}`);
+          return json(200, { path: dir });
+        } finally {
+          fsp.rm(tmp, { force: true }).catch(() => {});
+        }
+      }
+      if (url.pathname === '/web/import/session' && req.method === 'POST') {
+        const cwd = path.resolve(String(url.searchParams.get('cwd') || ''));
+        if (!url.searchParams.get('cwd') || !fs.existsSync(cwd)) return json(400, { error: 'Import the project first, then its chats with cwd set to where it went.' });
+        const file = await importer.importSession({ claudeHome: hooks.claudeHome, cwd, from: url.searchParams.get('from') || '', id: url.searchParams.get('id'), data: await readBody(req, 512 * 1024 * 1024) });
         return json(200, { path: file });
       }
       if (url.pathname === '/web/log' && req.method === 'POST') {

@@ -19,6 +19,8 @@ SWITCHDESK_WEB_PORT=7420 npx electron . --serve --no-sandbox --ozone-platform=he
 - Put it behind HTTPS and an identity check such as Cloudflare Access, as for the host below.
 - Not in the browser yet: the Preview pane (it's Electron's own browser) and dragging files onto the page.
 
+**Moving projects onto it.** `POST /web/import/project?name=<folder name>&from=<its path on the old computer>` with a `.tar.gz` of the folder as the body puts it in the projects folder (`SWITCHDESK_PROJECTS`, `~/projects` by default) and answers `{ "path": "<where it went>" }`. Then `POST /web/import/session?cwd=<that path>&from=<the old path>&id=<session id>` with each of the folder's Claude Code chats (`~/.claude/projects/<folder>/<id>.jsonl`) as the body puts it where Claude Code looks for the new folder's chats, with the old path in it changed to the new one, so it shows under Chats and resumes. Both take `Authorization: Bearer <token>` and `x-switchdesk: 1` (and Cloudflare Access's service-token headers if it's behind Access).
+
 In a linuxserver.io container (webtop and friends), `linuxserver/app-install.sh` installs it into `/config` from a custom-cont-init.d script, and `linuxserver/app-service.sh` is its s6 service.
 
 # Switchdesk Host
