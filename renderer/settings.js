@@ -74,6 +74,13 @@ async function settingsGeneral(body, close) {
     state.settings = await desk.setSettings({ blame: blame.checked });
     blame.checked ? showBlame() : clearBlame();
   });
+  // On by default: in Desk, a message sent while the agent works goes into the running turn. Off, it queues (as in Code).
+  const steerMsgs = h('input', { type: 'checkbox', checked: s.steerMessages !== false });
+  steerMsgs.addEventListener('change', async () => {
+    state.settings = await desk.setSettings({ steerMessages: steerMsgs.checked });
+    if (activeChat()?.busy) setRunning(true);
+    toast(steerMsgs.checked ? 'Messages you send while Claude works now steer it.' : 'Messages you send while Claude works now wait their turn.');
+  });
   // Off by default: agents leave out their Co-authored-by trailers, "Generated with" lines and session links.
   const credit = h('input', { type: 'checkbox', checked: !!s.agentCredit });
   credit.addEventListener('change', async () => {
@@ -84,6 +91,17 @@ async function settingsGeneral(body, close) {
     h('h3', {}, 'General'),
     field('Theme', theme),
     h('label', { class: 'perm-toggle' }, blame, h('div', {}, h('b', {}, 'Show who last changed each line'), h('div', { class: 'muted small' }, "The author, when and the commit message, at the end of the line you're on (git blame)."))),
+    h(
+      'label',
+      { class: 'perm-toggle' },
+      steerMsgs,
+      h(
+        'div',
+        {},
+        h('b', {}, 'Steer Claude with messages you send while it works'),
+        h('div', { class: 'muted small' }, 'In Desk, a message sent mid-turn goes straight into the running turn and Claude takes it in at its next step; other agents stop and take your message. Off, it waits in a queue and goes once the turn ends, as in Code. Alt+Enter still starts it in a chat of its own either way.')
+      )
+    ),
     h(
       'label',
       { class: 'perm-toggle' },

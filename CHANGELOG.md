@@ -8,6 +8,7 @@ Each release's notes, newest first. The release page on GitHub shows the same no
 - **No more chats stuck on a prompt.** On the server, Switchdesk's permission rules answer Claude Code's prompts in code: commands, edits, web and browser tools run, the always-ask list (`rm -rf`, force pushes and so on) comes to you, and a deny list is never run. They're set in the host's settings.json.
 - **Your phone, from anywhere.** The host serves the same page as Settings → Phone over its own HTTPS address, so you can check in and approve things away from home Wi-Fi. **Sign in a phone** in Settings → Servers gives the code. The phone page on your computer shows the server's chats too, so one page covers both.
 - **Notifications when a chat needs you or finishes,** through ntfy or any webhook, with a link straight to the chat.
+- **Choose whether messages steer or queue in Desk.** Settings → General has a new switch, **Steer Claude with messages you send while it works**, on by default. On, a message you send while Claude works goes into the running turn and Claude takes it in at its next step, as in 0.43.0. Off, Desk queues it like Code does: it waits its turn, you can edit or remove it, and Enter in the empty box sends it now. Alt+Enter still starts a message in a chat of its own either way. It takes effect straight away, even on a chat that's already working.
 
 ## 0.45.0
 
