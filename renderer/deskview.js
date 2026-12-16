@@ -1,4 +1,4 @@
-/* global $, h, desk, state, toast, setFolder, loadHistory, showSidePanel, activeChat, openFile, renderMarkdown, newChat, renderProjectSwitcher, fillProjectHome, cliState, acct, accountName, openSettings, modal, openSession, chats, switchChat, scrollChat */
+/* global $, h, desk, state, toast, setFolder, loadHistory, showSidePanel, activeChat, openFile, renderMarkdown, newChat, renderProjectSwitcher, fillProjectHome, cliState, acct, accountName, openSettings, modal, openSession, chats, switchChat, scrollChat, closeTab */
 'use strict';
 
 // Two views of the same window. Code is the editor. Desk hides the editor, files and terminal and
@@ -6,12 +6,15 @@
 // Claude's desktop app does. Both show the same chats, so you can switch mid-conversation.
 // Anything opened in an editor tab (a file, a plan, the board) shows beside the chat until it's closed.
 
+// A phone-sized screen (Switchdesk in a browser) always gets Desk, whatever the computer uses.
+const narrowScreen = window.matchMedia('(max-width: 760px)');
+
 function applyView() {
-  const deskView = state.settings.view === 'desk';
+  const deskView = state.settings.view === 'desk' || narrowScreen.matches;
   document.body.classList.toggle('desk', deskView);
   for (const b of document.querySelectorAll('#view-switch button')) b.classList.toggle('active', b.dataset.view === (deskView ? 'desk' : 'code'));
   if (deskView) {
-    $('#workbench').classList.remove('no-sidebar');
+    $('#workbench').classList.toggle('no-sidebar', narrowScreen.matches);
     renderDeskFolder();
     loadHistory();
   } else if (state.sidePanel && state.sidePanel !== 'history') showSidePanel(state.sidePanel);
@@ -109,6 +112,19 @@ function searchChats() {
 }
 
 function wireDeskView() {
+  // On a phone the chats are a drawer: shut to start with, and shut again once you've picked one.
+  const shut = () => narrowScreen.matches && $('#workbench').classList.add('no-sidebar');
+  shut();
+  // On a phone what you open covers the chat: this closes it and goes back.
+  const back = h('button', { id: 'btn-phone-back', class: 'icon-btn', title: 'Back to the chat', onclick: () => state.activeTab && closeTab(state.activeTab) }, '‹ Chat');
+  $('#btn-sidebar').after(back);
+  narrowScreen.addEventListener('change', () => (shut(), applyView()));
+  $('#sidebar').addEventListener('click', (e) => {
+    if (e.target.closest('.history-row, #btn-new-chat-side, .project-row, .project-item')) setTimeout(shut, 0);
+  });
+  $('#workbench').addEventListener('click', (e) => {
+    if (narrowScreen.matches && !$('#workbench').classList.contains('no-sidebar') && !e.target.closest('#sidebar')) shut();
+  });
   for (const b of document.querySelectorAll('#view-switch button')) b.addEventListener('click', () => setView(b.dataset.view));
   // Searching your chats, as in Claude's app: type to filter, Escape clears.
   const filter = $('#history-filter');

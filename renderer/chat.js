@@ -571,6 +571,40 @@ function renderPast(chat, msgs) {
   }
 }
 
+// Chats still running in this window: after a reload, or (Switchdesk in a browser) on a screen that
+// opens a window another screen started them in. Each comes back with what it said so far, carries
+// on showing its reply as it comes, and asks again for the approvals it's waiting on.
+async function reattachLiveChats() {
+  if (!desk.liveChats) return;
+  const live = await desk.liveChats().catch(() => []);
+  for (const l of live) {
+    if (chatById(l.chatId)) continue;
+    const chat = isPristine(activeChat()) && !activeChat().worktree ? activeChat() : createChat();
+    chat.id = l.chatId;
+    chat.agent = l.agent || 'claude';
+    chat.account = l.account || chat.account;
+    chat.sessionId = l.sessionId;
+    chat.el.replaceChildren();
+    if (l.sessionId && chat.agent === 'claude') {
+      const msgs = await desk.loadSession(l.sessionId, l.cwd || undefined, chat.account).catch(() => []);
+      const row = msgs.find((m) => m.role === 'user' && m.text);
+      chat.title = chatTitleFor(l.sessionId, row ? row.text.split('\n')[0] : 'Chat').slice(0, 60);
+      renderPast(chat, msgs);
+      await restoreMade(chat, l.sessionId).catch(() => {});
+    }
+    if (l.busy) {
+      const mode = MODES.includes(l.mode) ? l.mode : 'agent';
+      chat.lastMode = mode;
+      appendChat(h('div', { class: 'notice' }, 'Still working on this. Its reply carries on here.'), chat);
+      chat.turn = { bubble: null, mode, blocks: new Map(), tools: new Map(), streamedMsgIds: new Set(), autoEdits: mode === 'agent' || mode === 'auto' || mode === 'debug', started: Date.now(), background: true, planBuild: null };
+      chat.busy = true;
+    }
+    switchChat(chat.id);
+    for (const ask of l.asks || []) handleApproval(ask);
+  }
+  if (live.length) loadHistory();
+}
+
 async function openSession(row, worktree, account) {
   const open = chats.find((c) => c.sessionId === row.id);
   if (open) return switchChat(open.id);
@@ -1055,6 +1089,8 @@ function sharedAllowRule(toolName, input, suggested) {
 function handleApproval(req) {
   const chat = chatById(req.chatId);
   const answer = (decision) => desk.answerApproval(req.chatId, req.reqId, decision);
+  // In a browser, another screen may have the chat this one hasn't picked up yet: leave it to that one.
+  if (!chat && window.__sdWeb) return;
   if (!chat || !chat.turn) return answer({ behavior: 'deny', message: 'This chat is no longer active.' });
   const turn = chat.turn;
   const { toolName, input } = req;

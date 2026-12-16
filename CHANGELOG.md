@@ -2,6 +2,13 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.47.0
+
+- **The whole of Switchdesk, from any browser, running on your server.** Start Switchdesk on a server with `--serve` and it runs with no windows, serving its own screen to your browsers: every project, chat, file, setting and past Claude Code session on that server, the same app as on your computer. Each screen is a window that lives on the server, so closing a tab or putting your phone down leaves its chats working, and opening it again brings them back mid-reply, with what they're waiting on you for. A second device opening the same folder joins that window. See host/README.md.
+- **Switchdesk fits a phone.** On a phone-sized screen it's Desk at full width, with your projects and chats in a drawer (☰) and anything you open over the chat, with **‹ Chat** to go back.
+- **A reload no longer loses a running chat.** Reloading the window (View → Reload) picks its running chats up again instead of leaving them working out of sight.
+- **A plan shown twice opens once.** Picking a chat up again no longer opens a second tab for the same plan.
+
 ## 0.46.0
 
 - **Run chats on a server, so they keep going when your computer is off.** New: **Switchdesk Host**, a small program you run on a server of yours next to Claude Code (`node bin/switchdesk-host.js`, see host/README.md). Add it in **Settings → Servers** with its address and token, and its chats show in the sidebar above this computer's, marked **Needs you** or **Working**. Click one to open it in the chat panel: the conversation, Allow and Deny on what it's waiting for (or an answer, for Claude's questions and plans), **Stop**, and a box to message it, which steers it while it works. **＋** by the server's name starts a chat there, in any of its projects.
