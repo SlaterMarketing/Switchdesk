@@ -18,6 +18,8 @@ const updater = require('./updater');
 const search = require('./search');
 const worktrees = require('./worktrees');
 const linear = require('./linear');
+const { WebWindow } = require('./webwin');
+const web = require('./web');
 const github = require('./github');
 const accounts = require('./accounts');
 const debuglog = require('./debuglog');
@@ -57,6 +59,12 @@ let loginHandle = null;
 let loginCtx = null; // the window that started the Claude sign-in
 let quitting = false;
 let lastUpdate = null; // the updater's latest news, for windows opened later
+// Switchdesk on a server (--serve): no windows of its own. Browsers open its screen instead (web.js),
+// and each tab is a window that lives here (webwin.js), with its chats running whether or not a
+// screen is looking.
+const SERVE = process.argv.includes('--serve') || !!process.env.SWITCHDESK_SERVE;
+const ipcHandlers = new Map(); // channel -> handler, for the browser's calls as well as Electron's
+let lastWebCtx = null; // the browser window that last asked for something: links and pickers go to it
 
 // The app used to be called Claude Desk. Keep using that data folder if it exists, so settings,
 // extra accounts and parallel-agent copies carry over.
@@ -630,6 +638,11 @@ async function openFolder(ctx, dir) {
   dir = path.resolve(dir);
   // Already open in another window: go to it, the way Cursor does.
   const other = windowWith(dir, ctx);
+  if (other && ctx.web && other.web) {
+    // Another screen has it open: this tab shows that window instead, with its chats.
+    sendTo(ctx, 'web-attach', { window: other.webKey });
+    return { elsewhere: true, root: dir, name: path.basename(dir) };
+  }
   if (other) {
     focusWindow(other);
     return { elsewhere: true, root: dir, name: path.basename(dir) };
@@ -720,7 +733,12 @@ function saveExtra(ctx) {
 function rememberWindows() {
   if (quitting) return;
   for (const c of contexts.values()) noteBounds(c);
-  settings.openWindows = [...contexts.values()].filter((c) => c.workspace).map(folderKey);
+  if (SERVE) {
+    // The browser windows' folders, so a tab picks its folder up again after the server restarts.
+    const keep = { ...(settings.webWindows || {}) };
+    for (const c of contexts.values()) if (c.web && c.webKey) keep[c.webKey] = c.workspace ? folderKey(c) : null;
+    settings.webWindows = Object.fromEntries(Object.entries(keep).filter(([, d]) => d).slice(-100));
+  } else settings.openWindows = [...contexts.values()].filter((c) => c.workspace && !c.web).map(folderKey);
   saveSettings();
 }
 
@@ -728,6 +746,7 @@ function rememberWindows() {
 // or an update instead of stacked on top of the others.
 function noteBounds(ctx) {
   const win = ctx.win;
+  if (ctx.web) return;
   if (!win || win.isDestroyed() || win.isMinimized() || !ctx.workspace) return;
   const maximized = win.isMaximized() || win.isFullScreen();
   const prev = (settings.windowBounds || {})[folderKey(ctx)];
@@ -1051,6 +1070,7 @@ function backgroundTurn(ctx, chatId, chat, ev) {
 function denyPending(chat, message) {
   for (const resolve of chat.approvals.values()) resolve({ behavior: 'deny', message });
   chat.approvals.clear();
+  if (chat.asks) chat.asks.clear();
 }
 
 async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount }) {
@@ -1124,7 +1144,9 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
         const reqId = crypto.randomUUID();
         chat.approvals.set(reqId, resolve);
         const allowRules = permissions.SHELL_TOOLS.has(req.toolName) ? permissions.allowRulesFor(req.input && (req.input.command || req.input.cmd)) : undefined;
-        sendTo(ctx, 'approval-request', { chatId, reqId, toolName: req.toolName, input: req.input, description: req.description, askRule: req.askRule, allowRules });
+        const ask = { chatId, reqId, toolName: req.toolName, input: req.input, description: req.description, askRule: req.askRule, allowRules };
+        (chat.asks ||= new Map()).set(reqId, ask); // for a screen that opens this window later
+        sendTo(ctx, 'approval-request', ask);
       }),
     onExit: async ({ code, stderr }) => {
       denyPending(chat, 'Claude Code stopped.');
@@ -1342,6 +1364,7 @@ function answerApproval(ctx, chatId, reqId, decision) {
   const resolve = chat && chat.approvals.get(reqId);
   if (!resolve) return;
   chat.approvals.delete(reqId);
+  if (chat.asks) chat.asks.delete(reqId);
   resolve(decision);
 }
 
@@ -1376,9 +1399,10 @@ function registerIpc() {
   // Every handler gets the window it was called from.
   // In an SSH folder, what works on the host has its own handler (REMOTE below); what only works on
   // this machine's files gives an empty answer instead of touching a local path of the same name.
-  const handle = (channel, fn) =>
-    ipcMain.handle(channel, (e, ...args) => {
+  const handle = (channel, fn) => {
+    const run = (e, ...args) => {
       const ctx = ctxOf(e);
+      if (ctx && ctx.web) lastWebCtx = ctx;
       if (ctx && ctx.remote) {
         if (REMOTE[channel]) return REMOTE[channel](ctx, ...args);
         if (channel in LOCAL_ONLY) {
@@ -1388,7 +1412,10 @@ function registerIpc() {
         }
       }
       return fn(ctx, ...args);
-    });
+    };
+    ipcHandlers.set(channel, run);
+    ipcMain.handle(channel, run);
+  };
   const notOverSsh = (what) => new Error(`${what} isn't available in SSH folders yet.`);
   const LOCAL_ONLY = {
     'file:reveal': null,
@@ -1808,7 +1835,32 @@ function registerIpc() {
     ctx.openQueue = [];
     return { folder, files };
   });
-  handle('window:new', (ctx, dir) => newWindow(dir));
+  handle('window:new', (ctx, dir) => (ctx.web ? sendTo(ctx, 'web-new-window', { dir: dir || null }) : newWindow(dir)));
+  // The chats running in this window, for a screen that opens it after they started (Switchdesk in
+  // a browser: a reload, or another device). Each with the approvals it's waiting on.
+  handle('chats:live', (ctx) =>
+    [...chats]
+      .filter(([, c]) => c.ctx === ctx && c.session && c.session.alive && !c.closing)
+      .map(([key, c]) => ({
+        chatId: key.slice(String(ctx.id).length + 1),
+        sessionId: c.session.sessionId || null,
+        agent: c.agent,
+        account: c.account,
+        mode: c.mode,
+        cwd: c.cwd !== ctx.workspace ? c.cwd : null,
+        busy: !!c.turn,
+        asks: c.asks ? [...c.asks.values()].filter((a) => c.approvals.has(a.reqId)) : [],
+      }))
+  );
+  // Switchdesk in a browser: the page's answers to what only it can do (pickers), and new folders.
+  handle('web:answer', (ctx, id, value) => {
+    const resolve = pageAsks.get(id);
+    if (resolve) pageAsks.delete(id), resolve(value);
+  });
+  handle('web:mkdir', async (ctx, dir) => {
+    await fsp.mkdir(path.resolve(String(dir)), { recursive: true });
+    return true;
+  });
   handle('files:list', (ctx) => listFiles(ctx));
   handle('files:search', async (ctx, query, opts) => (ctx.workspace ? search.search((rel) => resolveInWorkspace(ctx, rel), await listFiles(ctx), query, { ...opts, group: ctx.id }) : { results: [] }));
   // Notebooks: one kernel per open notebook (jupyter.js).
@@ -2441,6 +2493,7 @@ function registerIpc() {
   handle('commands:list', (ctx) => listCommands(roots(ctx).map((r) => r.dir)));
   // Documents attached to a chat from outside the workspace: Word, PDF, Excel, PowerPoint, text.
   handle('attach:pick', async (ctx) => {
+    if (ctx.web) return (await askPage(ctx, 'files', { multiple: true })) || [];
     const r = await dialog.showOpenDialog(ctx.win, {
       title: 'Attach files to the chat',
       properties: ['openFile', 'multiSelections'],
@@ -2485,11 +2538,11 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 // A new window. start is the folder it opens with; null opens an empty window.
-function createWindow(start) {
-  const saved = savedBounds(start);
+function createWindow(start, webWin) {
+  const saved = webWin ? null : savedBounds(start);
   const focused = saved ? null : BrowserWindow.getFocusedWindow();
   const at = saved || (focused && !focused.isMaximized() ? focused.getBounds() : null);
-  const win = new BrowserWindow({
+  const win = webWin || new BrowserWindow({
     width: 1440,
     height: 900,
     ...(at ? { x: at.x + (saved ? 0 : 28), y: at.y + (saved ? 0 : 28), width: at.width, height: at.height } : {}),
@@ -2511,7 +2564,7 @@ function createWindow(start) {
     },
   });
   if (saved && saved.maximized) win.maximize();
-  const ctx = { id: win.webContents.id, win, workspace: null, extra: [], watchers: [], start: start || null };
+  const ctx = { id: win.webContents.id, win, workspace: null, extra: [], watchers: [], start: start || null, web: !!webWin };
   contexts.set(ctx.id, ctx);
   let boundsTimer = null;
   const boundsChanged = () => {
@@ -2632,7 +2685,19 @@ function newWindow(dir) {
   createWindow(dir || null);
 }
 
+// Switchdesk in a browser: something only the page can do, such as picking files on its device.
+const pageAsks = new Map(); // id -> resolve
+function askPage(ctx, kind, opts) {
+  const id = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => pageAsks.delete(id) && resolve(null), 10 * 60e3);
+    pageAsks.set(id, (v) => (clearTimeout(timer), resolve(v)));
+    sendTo(ctx, 'web-ask', { id, kind, ...opts });
+  });
+}
+
 async function pickDir(ctx, title) {
+  if (ctx && ctx.web) return (await askPage(ctx, 'dir', { title })) || null;
   const r = await dialog.showOpenDialog(ctx && ctx.win ? ctx.win : undefined, { title, properties: ['openDirectory', 'createDirectory'] });
   return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
 }
@@ -2827,6 +2892,10 @@ app.whenReady().then(() => {
   buildMenu();
   handoff.start(app.getPath('userData'), handoffAsk).catch(() => {});
   if (settings.phone && settings.phone.on) startPhone().catch((e) => (phoneError = `Couldn't start it: ${e.message}`));
+  if (SERVE) return startServing().catch((e) => {
+    console.error(`Switchdesk couldn't start serving: ${e.message}`);
+    app.exit(1);
+  });
   updater.start((status) => {
     lastUpdate = status;
     broadcast('update-status', status);
@@ -2841,6 +2910,91 @@ app.whenReady().then(() => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow((settings.recentFolders || [])[0] || null);
   });
 });
+
+// ---------- Switchdesk on a server (--serve) ----------
+//
+// No windows here: browsers sign in and get the app's own screen (web.js). The address, the token
+// and where to listen come from the environment; see host/README.md.
+const webWindows = new Map(); // the tab's window key -> ctx
+async function startServing() {
+  const env = process.env;
+  const dataDir = app.getPath('userData');
+  const tokenFile = path.join(dataDir, 'web-token');
+  let token = env.SWITCHDESK_WEB_TOKEN || '';
+  if (!token) {
+    try {
+      token = fs.readFileSync(tokenFile, 'utf8').trim();
+    } catch {
+      token = crypto.randomBytes(24).toString('base64url');
+      fs.writeFileSync(tokenFile, token + '\n', { mode: 0o600 });
+    }
+  }
+  const publicUrl = (env.SWITCHDESK_PUBLIC_URL || '').replace(/\/+$/, '');
+  // A server is a box made for this: until Settings → Permissions says otherwise, agents don't stop
+  // to ask (the always-ask list still asks), and a few commands that reach other machines are never run.
+  if (!settings.permissions) {
+    settings.permissions = { skipAll: true, deny: ['ssh', 'scp', 'docker', 'kubectl'] };
+    if (!settings.view) settings.view = 'desk';
+    saveSettings();
+  }
+  // Links and pickers go to the screen that asked; with none open there's nowhere to show them.
+  shell.openExternal = async (url) => {
+    const ctx = lastWebCtx && lastWebCtx.win && !lastWebCtx.win.isDestroyed() ? lastWebCtx : [...webWindows.values()].find((c) => c.win.clients.size);
+    if (ctx) sendTo(ctx, 'web-open', { url: String(url) });
+  };
+  shell.openPath = async () => "Files open on the server, not on this device. Use the file's tab in Switchdesk instead.";
+  shell.showItemInFolder = () => {};
+  const attach = async (key, start) => {
+    key = String(key || '').slice(0, 80) || crypto.randomUUID();
+    let ctx = webWindows.get(key);
+    if (ctx && ctx.win && !ctx.win.isDestroyed()) {
+      if (start && !ctx.workspace) ctx.start = start;
+      return ctx;
+    }
+    // A tab from before a restart gets its folder back.
+    const was = (settings.webWindows || {})[key];
+    const dir = start || was || null;
+    ctx = createWindow(dir && (remote.parseUrl(dir) || fs.existsSync(dir)) ? dir : null, new WebWindow());
+    ctx.webKey = key;
+    webWindows.set(key, ctx);
+    ctx.win.once('closed', () => webWindows.get(key) === ctx && webWindows.delete(key));
+    return ctx;
+  };
+  // A window nobody has looked at for a day, with nothing running in it, is closed.
+  setInterval(() => {
+    for (const ctx of webWindows.values()) {
+      const busy = [...chats.values()].some((c) => c.ctx === ctx && c.session && c.session.alive && c.turn);
+      if (!ctx.win.clients.size && !busy && Date.now() - ctx.win.lastSeen > 24 * 3600e3) ctx.win.destroy();
+    }
+  }, 10 * 60e3).unref();
+  const server = await web.createWebServer({
+    appRoot: APP_ROOT,
+    token,
+    port: Number(env.SWITCHDESK_WEB_PORT) || 7421,
+    host: env.SWITCHDESK_WEB_BIND || '0.0.0.0',
+    secureCookie: /^https:/.test(publicUrl),
+    hooks: {
+      handlers: ipcHandlers,
+      attach,
+      home: os.homedir(),
+      uploadsDir: path.join(dataDir, 'uploads'),
+      modelsDir: () => codebase.modelsDir(),
+      windows: () =>
+        [...webWindows.entries()].map(([key, c]) => ({
+          id: key,
+          folder: c.workspace ? folderKey(c) : null,
+          title: c.win.getTitle(),
+          screens: c.win.clients.size,
+          chats: [...chats.values()].filter((x) => x.ctx === c && x.session && x.session.alive).length,
+        })),
+    },
+    log: (m) => console.log(m),
+  });
+  const where = publicUrl || `http://localhost:${server.port}`;
+  console.log(`Switchdesk is serving on port ${server.port}. Sign in at ${where}/?t=${token}`);
+  console.log(`Or open ${where} and type ${server.pairCode().code} (good for 10 minutes).`);
+  windowsUp = true;
+}
 
 // Quitting keeps the list of open windows; closing windows one by one doesn't.
 app.on('before-quit', () => {

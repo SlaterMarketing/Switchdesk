@@ -1,3 +1,26 @@
+# Switchdesk on a server
+
+There are two ways to run Switchdesk on a server of yours. **The whole app** (below) is the one to use: the same Switchdesk as on your computer, every project, chat, file, setting and past Claude Code session on the server, opened in any browser, your phone's included. **Switchdesk Host** (further down) is the smaller one from 0.46.0: a chat list and cards, shown inside Switchdesk on your computer.
+
+## The whole app, in your browser
+
+```sh
+git clone https://github.com/SlaterMarketing/switchdesk && cd switchdesk && npm ci
+SWITCHDESK_WEB_PORT=7420 npx electron . --serve --no-sandbox --ozone-platform=headless --disable-gpu
+```
+
+`--serve` starts Switchdesk with no windows. It needs no display. The log prints a sign-in link (`https://your-address/?t=<token>`) and a six-digit code: open the link on each device once, and it stays signed in for a year.
+
+- **Every screen is a window that lives on the server.** Close the tab, or let the phone put it to sleep, and its chats carry on; open it again and they're there, still working, with anything they're waiting on you for. A second device that opens a folder already open elsewhere joins that window, so your laptop and your phone look at the same chats.
+- **On a phone** it's Desk, full width: ☰ opens your projects and chats, and anything you open (a plan, a file) covers the chat until you tap **‹ Chat**.
+- **What happens on your device:** links open in your browser, and the paperclip sends files from your device to the server. Opening a folder picks one on the server.
+- **Permissions:** on first start it answers agents' prompts itself (Settings → Permissions → skip prompts), still asks about the always-ask list, and never runs `ssh`, `scp`, `docker` or `kubectl`. Change it in Settings like on your computer.
+- Settings: `SWITCHDESK_WEB_PORT` (7421), `SWITCHDESK_WEB_BIND` (0.0.0.0), `SWITCHDESK_WEB_TOKEN` (made once and kept in Switchdesk's data folder otherwise), `SWITCHDESK_PUBLIC_URL` (the HTTPS address, for the link it prints and a Secure cookie).
+- Put it behind HTTPS and an identity check such as Cloudflare Access, as for the host below.
+- Not in the browser yet: the Preview pane (it's Electron's own browser) and dragging files onto the page.
+
+In a linuxserver.io container (webtop and friends), `linuxserver/app-install.sh` installs it into `/config` from a custom-cont-init.d script, and `linuxserver/app-service.sh` is its s6 service.
+
 # Switchdesk Host
 
 Run Switchdesk's chats on a server of yours, so they keep working when your computer is off.

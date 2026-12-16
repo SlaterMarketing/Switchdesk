@@ -89,6 +89,7 @@ contextBridge.exposeInMainWorld('desk', {
   chatSteer: call('chat:steer'),
   chatClose: call('chat:close'),
   chatSetMode: call('chat:set-mode'),
+  liveChats: call('chats:live'),
   answerApproval: call('approval:answer'),
   undoChanges: call('changes:undo'),
   rewindFiles: call('rewind:files'),

@@ -26,9 +26,14 @@ function attachPlanModel(t) {
 
 // Opens the plan in a tab. Returns handles the chat's plan card uses.
 function openPlanDoc(markdown, { onBuild, onKeep, chat, path } = {}) {
-  const t = { id: `plan:${++planSeq}`, kind: 'plan', rel: `Plan: ${planTitle(markdown)}`, plan: { text: markdown, state: '', status: '', preview: true, onBuild, onKeep, live: null, ticked: [], doing: null, chatId: chat && chat.id, path } };
-  attachPlanModel(t);
-  state.tabs.push(t);
+  // The same plan from the same chat (shown again when a chat is picked up after a reload) reuses its tab.
+  const open = state.tabs.find((x) => x.kind === 'plan' && x.plan.text.trim() === String(markdown).trim() && (!x.plan.chatId || !chat || x.plan.chatId === chat.id));
+  const t = open || { id: `plan:${++planSeq}`, kind: 'plan', rel: `Plan: ${planTitle(markdown)}`, plan: { text: markdown, state: '', status: '', preview: true, onBuild, onKeep, live: null, ticked: [], doing: null, chatId: chat && chat.id, path } };
+  if (open) Object.assign(t.plan, { onBuild, onKeep });
+  else {
+    attachPlanModel(t);
+    state.tabs.push(t);
+  }
   activateTab(t.id);
   const refresh = () => activeTab() === t && showPlan(t);
   return {
