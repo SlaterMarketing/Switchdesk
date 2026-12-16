@@ -1596,14 +1596,19 @@ function setRunning(running) {
   const input = $('#input');
   if (!input.dataset.placeholder) input.dataset.placeholder = input.placeholder;
   input.placeholder = running
-    ? inDesk() && agentOf(activeChat()) === 'claude'
+    ? steersHere() && agentOf(activeChat()) === 'claude'
       ? `Claude is working. Send a message to steer it, or ${ALT_KEY}+Enter to start it in a new chat.`
-      : inDesk()
+      : steersHere()
         ? `${agentLabel(activeChat())} is working. Sending a message stops it and sends yours.`
-        : 'Claude is working. Enter queues a message; Enter again (empty box) sends it now.'
+        : inDesk()
+          ? `${agentLabel(activeChat())} is working. Enter queues a message, or ${ALT_KEY}+Enter starts it in a new chat.`
+          : 'Claude is working. Enter queues a message; Enter again (empty box) sends it now.'
     : input.dataset.placeholder;
   updateSendButton();
 }
+
+// Desk steers a running turn with what you send, unless Settings → General has it queue (as Code does).
+const steersHere = () => inDesk() && !(state.settings && state.settings.steerMessages === false);
 
 // While Claude works the button is Stop, unless there's something typed (then it queues it).
 function updateSendButton() {
@@ -1612,7 +1617,7 @@ function updateSendButton() {
   const typed = !!$('#input').value.trim() || state.chips.length > 0;
   const stopping = busy && !typed;
   btn.classList.toggle('stop', stopping);
-  btn.title = stopping ? 'Stop' : busy ? (inDesk() ? 'Send now: Claude takes it in as it works (Enter)' : 'Queue this message (Enter)') : 'Send (Enter)';
+  btn.title = stopping ? 'Stop' : busy ? (steersHere() ? 'Send now: Claude takes it in as it works (Enter)' : 'Queue this message (Enter)') : 'Send (Enter)';
   // Desk: while Claude works, what you type can go to a chat of its own instead.
   $('#spin-btn').classList.toggle('hidden', !(busy && typed && inDesk()));
 }
@@ -1677,8 +1682,9 @@ async function send(textOverride, modeOverride, display, target, { steer: steerO
     }
   }
   // Desk: a message you send while Claude works steers the running turn instead of waiting for
-  // it (Code queues it, as before). Commands, and the app's own follow-ups, still wait their turn.
-  const steering = chat.busy && inDesk() && (!textOverride || steerOk) && !slash;
+  // it (Code queues it, as before, and so does Desk with steering off in Settings). Commands, and
+  // the app's own follow-ups, still wait their turn.
+  const steering = chat.busy && steersHere() && (!textOverride || steerOk) && !slash;
   if (asTyped) prompt = text;
   // A steer is part of the running turn, so it goes as written, in that turn's mode.
   else if (steering);
