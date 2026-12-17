@@ -1075,14 +1075,9 @@ function denyPending(chat, message) {
   if (chat.asks) chat.asks.clear();
 }
 
-// Claude in Chrome for Claude chats: the project's own choice when it has one, then the setting when
-// it's been set, otherwise SWITCHDESK_CLAUDE_CHROME=1 (the server install turns it on that way, with
-// Chrome running on the server's desktop). A chat with Chrome also gets Chrome's safety rules for the
-// whole chat (one is never to enter keys or passwords), so a project that doesn't need a browser can
-// start its chats without it.
-function claudeChromeOn(settings, project) {
-  const own = project && settings.claudeChromeProjects ? settings.claudeChromeProjects[project] : undefined;
-  if (typeof own === 'boolean') return own;
+// Claude in Chrome for Claude chats: the setting when it's been set, otherwise SWITCHDESK_CLAUDE_CHROME=1
+// (the server install turns it on that way, with Chrome running on the server's desktop).
+function claudeChromeOn(settings) {
   return typeof settings.claudeChrome === 'boolean' ? settings.claudeChrome : process.env.SWITCHDESK_CLAUDE_CHROME === '1';
 }
 
@@ -1122,7 +1117,7 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
     unrestricted: permissions.policyOf(settings).skipAll,
     askRules: permissions.claudeAskRules(settings),
     cliSettings: { ...attribution.claudeSettings(settings), ...(extraSettings || {}) },
-    chrome: agent === 'claude' && !ctx.remote && claudeChromeOn(settings, ctx.workspace),
+    chrome: agent === 'claude' && !ctx.remote && claudeChromeOn(settings),
     note: attribution.instruction(settings),
     holdAuto: permissions.policyOf(settings).ask.length > 0,
     onEvent: (ev) => {

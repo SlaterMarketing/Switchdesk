@@ -488,7 +488,6 @@ body:not(.mac) #app-menu { border-right: 1px solid var(--border); padding-right:
 .ghost-btn { border: none; background: none; color: var(--text-dim); font: 12px var(--sans); padding: 3px 7px; white-space: nowrap; flex: none; border-radius: 5px; cursor: pointer; }
 .ghost-btn:hover { color: var(--text-strong); background: var(--bg-hover); }
 .ghost-btn.strong { background: var(--bg-hover); color: var(--text-strong); }
-.ghost-btn.project-chrome.on { color: var(--text-strong); }
 .card.changes.settled .ghost-btn { display: none; }
 .changes-body { border-top: 1px solid var(--border); padding: 6px 10px 8px; }
 .changes-body.hidden { display: none; }

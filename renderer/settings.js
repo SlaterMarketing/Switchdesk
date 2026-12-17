@@ -116,7 +116,7 @@ async function settingsGeneral(body, close) {
         'div',
         {},
         h('b', {}, 'Let Claude use Chrome'),
-        h('div', { class: 'muted small' }, "Claude can open, read and click pages in Chrome on this computer, signed in as you there, through the Claude in Chrome extension. It asks before it acts on a site you haven't allowed. A chat with Chrome also follows Chrome's safety rules, so it won't enter keys or passwords: turn Chrome off for one project with its 🌐 button at the top of Desk. Applies to new chats.")
+        h('div', { class: 'muted small' }, "Claude can open, read and click pages in Chrome on this computer, signed in as you there, through the Claude in Chrome extension. It asks before it acts on a site you haven't allowed. Applies to new chats.")
       )
     ),
     h(
