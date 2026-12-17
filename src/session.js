@@ -19,8 +19,8 @@ const CONNECT_HINT =
   "You are running inside Switchdesk, a desktop app. When the user asks to connect a service or connector (Jira, Google Sheets, Gmail, Slack, Linear and so on), when an MCP server needs authentication, or when tools you'd expect from a connector the user has turned on are missing, call the connect_mcp_server tool (from switchdesk-preview; search for it if it isn't loaded) with the service's name. It signs the user in through their browser and makes the tools available, so don't tell them to run /mcp, visit settings or start a new session until it has failed.";
 
 class ChatSession {
-  constructor({ bin, cwd, dirs, env, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings, chrome }) {
-    Object.assign(this, { bin, cwd, dirs: dirs || [], extraEnv: env || {}, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings: cliSettings || {}, chrome: !!chrome });
+  constructor({ bin, cwd, dirs, env, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings, chrome, browser }) {
+    Object.assign(this, { bin, cwd, dirs: dirs || [], extraEnv: env || {}, sessionId, resumeAt, model, effort, mode, mcp, via, onEvent, onPermission, onExit, askRules, cliSettings: cliSettings || {}, chrome: !!chrome, browser: browser || null });
     this.child = null;
     this.pending = new Map(); // our control request id -> resolve
     this.alive = false;
@@ -44,17 +44,22 @@ class ChatSession {
       PERMISSION_MODE[this.mode] || 'acceptEdits',
     ];
     for (const d of this.dirs) args.push('--add-dir', d); // the workspace's other folders
-    // Switchdesk's own tools (the Preview), alongside the user's MCP servers.
-    if (this.mcp) args.push('--mcp-config', JSON.stringify({ mcpServers: { [this.mcp.name]: { type: 'stdio', command: this.mcp.command, args: this.mcp.args, env: this.mcp.env } } }));
+    // Switchdesk's own tools (the Preview, and the browser from browser-mcp.js), alongside the user's
+    // MCP servers.
+    const own = {};
+    if (this.mcp) own[this.mcp.name] = { type: 'stdio', command: this.mcp.command, args: this.mcp.args, env: this.mcp.env };
+    if (this.browser) own[this.browser.name] = this.browser.config;
+    if (Object.keys(own).length) args.push('--mcp-config', JSON.stringify({ mcpServers: own }));
     // Claude Code tells the model to send the user to /mcp, a terminal menu. Switchdesk does it itself.
     if (this.mcp) args.push('--append-system-prompt', CONNECT_HINT);
     // Settings for this session only: the always-ask rules (permissions.js), which Claude then asks
     // about in its Auto mode too, and the commit and PR attribution (attribution.js).
-    const own = this.cliSettings.permissions || {};
-    const ask = [...(own.ask || []), ...(this.askRules || [])];
-    const extra = { ...this.cliSettings, ...(ask.length ? { permissions: { ...own, ask } } : {}) };
+    const perms = this.cliSettings.permissions || {};
+    const ask = [...(perms.ask || []), ...(this.askRules || [])];
+    const extra = { ...this.cliSettings, ...(ask.length ? { permissions: { ...perms, ask } } : {}) };
     if (Object.keys(extra).length) args.push('--settings', JSON.stringify(extra));
     // Claude in Chrome: the browser tools, driving Chrome on this computer through its extension.
+    // Its safety rules come with it for the whole chat, so Switchdesk's own browser is the default.
     if (this.chrome) args.push('--chrome');
     if (this.model) args.push('--model', this.model);
     if (this.effort) args.push('--effort', this.effort);
