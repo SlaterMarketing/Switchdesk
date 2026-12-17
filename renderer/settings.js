@@ -87,11 +87,24 @@ async function settingsGeneral(body, close) {
     state.settings = await desk.setSettings({ agentCredit: credit.checked });
     toast(credit.checked ? 'Agents can credit themselves in new chats.' : 'Agents leave themselves out of commits and PRs in new chats.');
   });
-  // Off by default: the browser tools load into every chat and use context.
-  const chrome = h('input', { type: 'checkbox', checked: !!s.claudeChrome });
-  chrome.addEventListener('change', async () => {
-    state.settings = await desk.setSettings({ claudeChrome: chrome.checked });
-    toast(chrome.checked ? 'New Claude chats can use Chrome.' : 'New Claude chats leave Chrome alone.');
+  // Off by default on a computer of your own: the browser tools load into every chat and use context.
+  const BROWSER_NOTES = {
+    playwright: "Claude opens, reads, clicks and fills pages in a Chrome window of Switchdesk's own on this computer. Every chat shares its profile, so a site you sign in to there stays signed in. Claude can still set keys and secrets for you.",
+    chrome: "Claude uses your own Chrome through the Claude in Chrome extension, signed in as you there. A chat with it follows Chrome's safety rules, so it won't enter keys, tokens or passwords anywhere, even when you ask.",
+    off: "Claude chats have no browser. They can still search the web and read pages.",
+  };
+  const browser = h(
+    'select',
+    {},
+    h('option', { value: 'playwright', selected: s.claudeBrowser === 'playwright' }, "Switchdesk's browser"),
+    h('option', { value: 'chrome', selected: s.claudeBrowser === 'chrome' }, 'Claude in Chrome'),
+    h('option', { value: 'off', selected: !s.claudeBrowser || s.claudeBrowser === 'off' }, 'None')
+  );
+  const browserNote = h('div', { class: 'muted small' }, BROWSER_NOTES[browser.value] + ' Applies to new chats.');
+  browser.addEventListener('change', async () => {
+    state.settings = await desk.setSettings({ claudeBrowser: browser.value });
+    browserNote.textContent = BROWSER_NOTES[browser.value] + ' Applies to new chats.';
+    toast(browser.value === 'off' ? 'New Claude chats have no browser.' : `New Claude chats use ${browser.selectedOptions[0].textContent}.`);
   });
   body.replaceChildren(
     h('h3', {}, 'General'),
@@ -108,17 +121,8 @@ async function settingsGeneral(body, close) {
         h('div', { class: 'muted small' }, 'In Desk, a message sent mid-turn goes straight into the running turn and Claude takes it in at its next step; other agents stop and take your message. Off, it waits in a queue and goes once the turn ends, as in Code. Alt+Enter still starts it in a chat of its own either way.')
       )
     ),
-    h(
-      'label',
-      { class: 'perm-toggle' },
-      chrome,
-      h(
-        'div',
-        {},
-        h('b', {}, 'Let Claude use Chrome'),
-        h('div', { class: 'muted small' }, "Claude can open, read and click pages in Chrome on this computer, signed in as you there, through the Claude in Chrome extension. It asks before it acts on a site you haven't allowed. Applies to new chats.")
-      )
-    ),
+    field('Browser for Claude chats', browser),
+    browserNote,
     h(
       'label',
       { class: 'perm-toggle' },

@@ -10,6 +10,7 @@ const cli = require('./claude-cli');
 const jupyter = require('./jupyter');
 const remote = require('./remote');
 const { ChatSession } = require('./session');
+const browserMcp = require('./browser-mcp');
 const { TurnSnapshot, MultiSnapshot, git, writeTree, diffTrees, blob, isGitRepo, gitRoot } = require('./snapshots');
 const gitops = require('./gitops');
 const terminal = require('./terminal');
@@ -1075,10 +1076,30 @@ function denyPending(chat, message) {
   if (chat.asks) chat.asks.clear();
 }
 
-// Claude in Chrome for Claude chats: the setting when it's been set, otherwise SWITCHDESK_CLAUDE_CHROME=1
-// (the server install turns it on that way, with Chrome running on the server's desktop).
-function claudeChromeOn(settings) {
-  return typeof settings.claudeChrome === 'boolean' ? settings.claudeChrome : process.env.SWITCHDESK_CLAUDE_CHROME === '1';
+// The browser Claude chats get: 'playwright' (Switchdesk's own, browser-mcp.js), 'chrome' (Claude in
+// Chrome, --chrome) or 'off'. The setting when it's been set; otherwise SWITCHDESK_CLAUDE_BROWSER, which
+// the server install sets when Chrome is on the server's desktop. Before 0.47.5 this was a Chrome
+// checkbox: having ticked it, or the server's SWITCHDESK_CLAUDE_CHROME=1, now means Switchdesk's own
+// browser, because a chat with Claude in Chrome takes on Chrome's safety rules for the whole chat and
+// one of them is never to enter keys or tokens, which stops chats from setting secrets.
+const BROWSERS = ['playwright', 'chrome', 'off'];
+function claudeBrowser(settings) {
+  if (BROWSERS.includes(settings.claudeBrowser)) return settings.claudeBrowser;
+  if (BROWSERS.includes(process.env.SWITCHDESK_CLAUDE_BROWSER)) return process.env.SWITCHDESK_CLAUDE_BROWSER;
+  if (typeof settings.claudeChrome === 'boolean') return settings.claudeChrome ? 'playwright' : 'off';
+  return process.env.SWITCHDESK_CLAUDE_CHROME === '1' ? 'playwright' : 'off';
+}
+
+// Switchdesk's browser for a new chat, started if need be. A chat still opens without it if it
+// can't start, and says why.
+async function browserFor(ctx, chatId) {
+  try {
+    const url = await browserMcp.ensure({ dataDir: app.getPath('userData') });
+    return { name: browserMcp.NAME, config: browserMcp.configFor(url) };
+  } catch (e) {
+    sendTo(ctx, 'chat-event', { chatId, ev: { type: 'system', subtype: 'notice', text: `The browser didn't start, so this chat has none: ${e.message}` } });
+    return null;
+  }
 }
 
 async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount, extraSettings }) {
@@ -1117,7 +1138,8 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
     unrestricted: permissions.policyOf(settings).skipAll,
     askRules: permissions.claudeAskRules(settings),
     cliSettings: { ...attribution.claudeSettings(settings), ...(extraSettings || {}) },
-    chrome: agent === 'claude' && !ctx.remote && claudeChromeOn(settings),
+    chrome: agent === 'claude' && !ctx.remote && claudeBrowser(settings) === 'chrome',
+    browser: agent === 'claude' && !ctx.remote && claudeBrowser(settings) === 'playwright' ? await browserFor(ctx, chatId) : null,
     note: attribution.instruction(settings),
     holdAuto: permissions.policyOf(settings).ask.length > 0,
     onEvent: (ev) => {
@@ -1517,7 +1539,7 @@ function registerIpc() {
     'git:sync': (ctx, action) => remoteGit.sync(ctx, action),
     'git:discard': (ctx, rel, wasUntracked) => remoteGit.discard(ctx, rel, wasUntracked),
   };
-  handle('settings:get', (ctx) => ({ ...settings, claudeChrome: claudeChromeOn(settings) }));
+  handle('settings:get', (ctx) => ({ ...settings, claudeBrowser: claudeBrowser(settings) }));
   handle('settings:set', (ctx, patch) => {
     if (patch.workspaces) {
       // Each window saves its own folder's tabs: merge, so windows don't overwrite each other.
@@ -1533,7 +1555,7 @@ function registerIpc() {
     if (patch.keybindings) buildMenu(); // shortcuts changed in Settings → Keyboard
     // Other windows keep their copy current. A window's own tabs and chats are only its business,
     // and they're most of the settings, so saving them doesn't send everything to every window.
-    const shown = { ...settings, claudeChrome: claudeChromeOn(settings) };
+    const shown = { ...settings, claudeBrowser: claudeBrowser(settings) };
     if (Object.keys(patch).some((k) => k !== 'workspaces')) broadcast('settings-changed', shown, ctx);
     return shown;
   });
@@ -3100,6 +3122,7 @@ function endScheduledRun(key, ok, chat) {
 // Quitting keeps the list of open windows; closing windows one by one doesn't.
 app.on('before-quit', () => {
   handoff.stop();
+  browserMcp.stop();
   for (const ix of codeIndexes) ix.saveNow().catch(() => {});
   if (langServers) langServers.stopAll();
   if (autocomplete.copilot.lsp) autocomplete.copilot.lsp.kill();

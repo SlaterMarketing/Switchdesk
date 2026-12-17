@@ -6,8 +6,11 @@ export HOME=/config
 export PATH="/config/.local/node/bin:/config/.local/bin:$PATH"
 export SWITCHDESK_WEB_PORT="${SWITCHDESK_WEB_PORT:-7420}"
 export SWITCHDESK_WEB_TOKEN="${SWITCHDESK_WEB_TOKEN:-$SWITCHDESK_HOST_TOKEN}"
-# Claude chats use the desktop's Chrome (Claude in Chrome) unless Settings turns it off. 0 turns it off here.
-if command -v google-chrome >/dev/null 2>&1; then export SWITCHDESK_CLAUDE_CHROME="${SWITCHDESK_CLAUDE_CHROME:-1}"; fi
+# Claude chats get Switchdesk's own browser (Chrome driven by Playwright, on the desktop's display so
+# you can watch and sign in) unless Settings says otherwise. Set SWITCHDESK_CLAUDE_BROWSER to chrome
+# (Claude in Chrome) or off to change the default here.
+if command -v google-chrome >/dev/null 2>&1; then export SWITCHDESK_CLAUDE_BROWSER="${SWITCHDESK_CLAUDE_BROWSER:-playwright}"; fi
+if [ -z "$DISPLAY" ] && [ -S /tmp/.X11-unix/X1 ]; then export DISPLAY=:1; fi
 # Tools projects need that the image lacks (git-lfs, for repos that keep big files in LFS), put back
 # on every start because the container's own system is reset when it is recreated. Here rather than
 # in the init script, so it never holds apt's lock while another init script is installing things.

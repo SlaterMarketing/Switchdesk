@@ -95,7 +95,7 @@ SWITCHDESK_REF=<release tag> bash /path/to/install.sh
 
 and copy `linuxserver/service.sh` to `/custom-services.d/switchdesk-host` before `/init` starts (in the compose file's entrypoint, say), so s6 runs it as `abc` with the same Claude Code sign-in as the desktop.
 
-When Google Chrome is installed there, Claude chats start with Claude in Chrome on (`SWITCHDESK_CLAUDE_CHROME=1`; set it to `0` to start them without it), so Claude can use the desktop's Chrome and its sign-ins. Chrome has to be open on the desktop with the Claude in Chrome extension signed in to the same claude.ai account as Claude Code. Settings → General → "Let Claude use Chrome" overrides it.
+When Google Chrome is installed there, Claude chats start with Switchdesk's own browser (`SWITCHDESK_CLAUDE_BROWSER=playwright`): Microsoft's Playwright MCP drives a Chrome window on the desktop, with one profile that all chats share, so sign in to a site there once and it stays signed in. Set it to `chrome` for Claude in Chrome instead, or `off` for no browser. Settings → General → "Browser for Claude chats" overrides it. A chat with Claude in Chrome follows Chrome's safety rules for the whole chat, one of which is never to enter keys or tokens, so it won't set secrets for you; Switchdesk's own browser doesn't bring those rules.
 
 ## Security
 

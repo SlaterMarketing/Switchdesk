@@ -2,6 +2,10 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.47.5
+
+- **Claude chats get a browser that doesn't stop them setting secrets.** A chat with Claude in Chrome also follows Chrome's safety rules for the whole chat, and one of them is never to enter keys, tokens or passwords, even when you ask. So since 0.47.3, chats on a server with Chrome wouldn't set a Worker's secrets. Claude chats now get Switchdesk's own browser instead: Microsoft's Playwright MCP, driving a Chrome window on that computer. It opens, reads, clicks and fills pages, all chats share one browser profile so sites stay signed in, and it doesn't bring Chrome's rules with it. Settings → General → "Browser for Claude chats" picks it, Claude in Chrome or none. If you'd ticked "Let Claude use Chrome", or the server turned it on, you now have Switchdesk's browser.
+
 ## 0.47.4
 
 - **Scheduled tasks run on Switchdesk on a server, with no screen open.** In a browser tab the page's timer only ran while the tab was open, so a server now runs the ⏲ scheduled tasks itself. Each run is a chat in its folder, listed under Chats when it's done, and **Run now** starts one on the server. Nobody is there to answer, so whatever would ask is told no and the agent says so in its summary. A task can bring Claude Code settings of its own (`settingsFile`). See host/README.md.
