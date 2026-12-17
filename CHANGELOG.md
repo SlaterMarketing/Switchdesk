@@ -2,6 +2,10 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.47.5
+
+- **Chrome per project.** A Claude chat with Claude in Chrome also follows Chrome's safety rules for the whole chat, and one of them is never to enter keys, tokens or passwords, even when you ask. So a project that deploys or sets secrets can now start its chats without Chrome while your other projects keep it: use the 🌐 Chrome button at the top of Desk, beside Instructions and Files. A project you haven't set follows Settings → General → "Let Claude use Chrome", and nothing else changes.
+
 ## 0.47.4
 
 - **Scheduled tasks run on Switchdesk on a server, with no screen open.** In a browser tab the page's timer only ran while the tab was open, so a server now runs the ⏲ scheduled tasks itself. Each run is a chat in its folder, listed under Chats when it's done, and **Run now** starts one on the server. Nobody is there to answer, so whatever would ask is told no and the agent says so in its summary. A task can bring Claude Code settings of its own (`settingsFile`). See host/README.md.

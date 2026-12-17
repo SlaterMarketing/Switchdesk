@@ -61,11 +61,43 @@ function renderProjectSwitcher() {
           'div',
           { class: 'project-tools' },
           h('button', { class: 'ghost-btn', title: "This project's instructions, which every agent follows in its chats", onclick: editProjectInstructions }, '✎ Instructions'),
-          h('button', { class: 'ghost-btn', title: 'Show the project folder', onclick: () => desk.revealFile('.').catch(() => {}) }, '📁 Files')
+          h('button', { class: 'ghost-btn', title: 'Show the project folder', onclick: () => desk.revealFile('.').catch(() => {}) }, '📁 Files'),
+          chromeButton(cur.key || cur.root)
         )
       : '',
     h('div', { id: 'project-menu', class: 'project-menu hidden' })
   );
+}
+
+// Claude in Chrome for this project's new Claude chats. A chat with Chrome also takes on Chrome's
+// safety rules for the whole chat, so a project that deploys or sets keys can start without it while
+// others keep it. Unset, the project follows Settings → General → "Let Claude use Chrome".
+function projectChrome(root) {
+  const own = ((state.settings && state.settings.claudeChromeProjects) || {})[root];
+  return typeof own === 'boolean' ? own : !!(state.settings && state.settings.claudeChrome);
+}
+
+function chromeButton(root) {
+  const on = projectChrome(root);
+  return h(
+    'button',
+    {
+      class: `ghost-btn project-chrome${on ? ' on' : ''}`,
+      title: on
+        ? "New Claude chats in this project can use Chrome. They also follow Chrome's safety rules, so they won't enter keys or passwords. Click to start this project's chats without Chrome."
+        : "New Claude chats in this project start without Chrome. Click to let them use it.",
+      onclick: () => setProjectChrome(root, !on),
+    },
+    on ? '🌐 Chrome on' : '🌐 Chrome off'
+  );
+}
+
+async function setProjectChrome(root, on) {
+  const all = { ...((state.settings && state.settings.claudeChromeProjects) || {}) };
+  all[root] = on;
+  state.settings = await desk.setSettings({ claudeChromeProjects: all });
+  renderProjectSwitcher();
+  toast(on ? 'New Claude chats in this project can use Chrome.' : 'New Claude chats in this project start without Chrome.');
 }
 
 function closeProjectMenu() {
