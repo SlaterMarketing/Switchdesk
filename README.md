@@ -46,6 +46,7 @@ Each agent runs through its maker's own CLI, signed in with your own plan or API
 | Gemini | Your Gemini API key | `gemini --acp` |
 | Qwen | Your Alibaba Cloud API key | `qwen --acp` |
 | DeepSeek | Your DeepSeek API key, through Qwen Code | `qwen --acp` |
+| Open WebUI | Your own Open WebUI's API key and address, through Qwen Code | `qwen --acp` |
 
 Switchdesk never sees your logins. Switch any chat to another agent or account from the menu in the chat box and the new one picks up the conversation where the last left off, in the same tab.
 
@@ -142,6 +143,7 @@ Switchdesk isn't made by or affiliated with Anthropic, OpenAI, GitHub, Anysphere
   - **Cursor** runs Cursor's own command-line agent (`agent`) with your Cursor plan, through `agent acp`, the connection Cursor provides for other editors. Sign in with `agent login`.
   - **Gemini** runs Google's Gemini CLI with your Gemini API key. (Google doesn't allow third-party apps to use a Google-account sign-in.)
   - **Qwen** and **DeepSeek** run Qwen Code (open source) with your Alibaba Cloud or DeepSeek API key. The API address and model can be changed, so other OpenAI-compatible providers work too.
+  - **Open WebUI** runs the models on your own Open WebUI (on your computer, a server or a Hugging Face Space) in Qwen Code. Paste an API key from Settings → Account in Open WebUI and the address you open it at, and the Model menu lists the models it offers.
   - Every agent gets the same chat panel, modes, approval cards, changes card, inline review, queue and parallel copies. API keys are stored encrypted with your operating system's keychain.
 - **Several Claude accounts** (Settings → Agents, under Claude): stay signed in to a personal and a work account at the same time. Each folder uses your default account unless you tie it to another. The agent menu in the chat box lists each signed-in account with its email, so you can switch any chat at any time and the conversation carries on. The terminal, commit messages and the Settings pages follow the folder's account.
 - **Several accounts for every agent** (Settings → Agents → Accounts): add a second Codex, Copilot, Cursor or Kimi sign-in, or a second API key for Gemini, Qwen or DeepSeek, such as a work and a personal one. Each account keeps its own sign-in, and the agent menu lists them all, so you can switch a chat between them and the conversation carries on.

@@ -207,7 +207,7 @@ function renderModelPicker() {
     const extra = agentState.models.get(id) || [];
     const fallback = info.options && info.options.model ? [[info.options.model, info.options.model]] : [];
     opts = [['', 'Model'], ...(extra.length ? extra.map((m) => [m.id, m.label]) : fallback)];
-    if (id === 'codex' && !agentState.models.has(id)) {
+    if ((id === 'codex' || info.listsModels) && !agentState.models.has(id)) {
       agentState.models.set(id, []);
       desk.agents.models(id).then((list) => {
         agentState.models.set(id, list);
@@ -343,8 +343,15 @@ function keyForm(a, rerender, account) {
   const x = account ? (a.accounts || []).find((y) => y.id === account) || {} : a;
   const key = h('input', { type: 'password', placeholder: x.hasKey ? 'Saved. Paste a new key to replace it.' : `Paste your ${a.key.name}`, spellcheck: 'false', autocomplete: 'off' });
   const showAdvanced = x.options && x.options.baseUrl;
-  const base = h('input', { type: 'text', value: (x.options && x.options.baseUrl) || '', spellcheck: 'false' });
-  const model = h('input', { type: 'text', value: (x.options && x.options.model) || '', placeholder: 'Default', spellcheck: 'false' });
+  const base = h('input', { type: 'text', value: (x.options && x.options.baseUrl) || '', placeholder: a.needsBaseUrl ? 'https://your-open-webui.example.com' : '', spellcheck: 'false' });
+  const model = h('input', { type: 'text', value: (x.options && x.options.model) || '', placeholder: a.listsModels ? 'Pick or type a model' : 'Default', spellcheck: 'false' });
+  if (a.listsModels && x.hasKey && x.options && x.options.baseUrl && !account) {
+    // Offer the models the server lists, once its key and address are saved.
+    const list = h('datalist', { id: `models-${a.id}` });
+    model.setAttribute('list', list.id);
+    desk.agents.models(a.id).then((ms) => list.replaceChildren(...ms.map((m) => h('option', { value: m.id }, m.label))));
+    queueMicrotask(() => model.parentNode && model.parentNode.append(list));
+  }
   const save = h('button', { class: 'btn small primary' }, 'Save');
   save.addEventListener('click', async () => {
     await desk.agents.setKey(a.id, { key: key.value.trim() ? key.value.trim() : undefined, baseUrl: base.value, model: model.value }, account);
@@ -358,8 +365,10 @@ function keyForm(a, rerender, account) {
     'div',
     { class: 'agent-key' },
     h('div', { class: 'row' }, key, save, x.hasKey ? clear : null),
-    h('div', { class: 'muted small' }, 'Get a key at ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), desk.openExternal(a.key.url)) }, a.key.url.replace(/^https:\/\//, '').replace(/\/$/, '')), '. Usage is billed to your account by the provider.'),
-    showAdvanced ? h('details', {}, h('summary', { class: 'muted small' }, 'Endpoint and model'), field('API address', base), field('Model', model)) : field('Model', model)
+    a.key.url
+      ? h('div', { class: 'muted small' }, 'Get a key at ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), desk.openExternal(a.key.url)) }, a.key.url.replace(/^https:\/\//, '').replace(/\/$/, '')), '. Usage is billed to your account by the provider.')
+      : h('div', { class: 'muted small' }, `Make a key in ${a.key.where}. The address is the one you open it at in your browser.`),
+    a.needsBaseUrl ? h('div', {}, field('Address', base), field('Model', model)) : showAdvanced ? h('details', {}, h('summary', { class: 'muted small' }, 'Endpoint and model'), field('API address', base), field('Model', model)) : field('Model', model)
   );
 }
 

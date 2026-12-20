@@ -2,6 +2,10 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.48.0
+
+- **Open WebUI as an agent.** Use the models on your own Open WebUI, wherever it runs (your computer, a server, a Hugging Face Space), in any chat. Settings → Agents → Open WebUI takes an API key (Settings → Account → API keys in Open WebUI) and the address you open it at, and the Model menu lists the models it offers. It runs through Qwen Code, like Qwen and DeepSeek, so it gets the same tools, modes and approvals.
+
 ## 0.47.5
 
 - **Claude chats get a browser that doesn't stop them setting secrets.** A chat with Claude in Chrome also follows Chrome's safety rules for the whole chat, and one of them is never to enter keys, tokens or passwords, even when you ask. So since 0.47.3, chats on a server with Chrome wouldn't set a Worker's secrets. Claude chats now get Switchdesk's own browser instead: Microsoft's Playwright MCP, driving a Chrome window on that computer. It opens, reads, clicks and fills pages, all chats share one browser profile so sites stay signed in, and it doesn't bring Chrome's rules with it. Settings → General → "Browser for Claude chats" picks it, Claude in Chrome or none. If you'd ticked "Let Claude use Chrome", or the server turned it on, you now have Switchdesk's browser.

@@ -100,7 +100,33 @@ const AGENTS = {
     env: (k, o) => ({ OPENAI_API_KEY: k, OPENAI_BASE_URL: o.baseUrl, OPENAI_MODEL: o.model }),
     help: 'Runs DeepSeek models in Qwen Code (open source) with your own DeepSeek API key.',
   },
+  openwebui: {
+    ownRulesFile: true, // reads GEMINI.md or QWEN.md, not AGENTS.md: the app passes AGENTS.md on
+    label: 'Open WebUI',
+    vendor: 'Open WebUI',
+    kind: 'acp',
+    bins: ['qwen'],
+    args: ['--acp', '--auth-type', 'openai'],
+    dirsArg: '--include-directories', // the workspace's other folders
+    install: () => npmInstall('@qwen-code/qwen-code'),
+    // Your own Open WebUI (on your computer, a server or a Hugging Face Space): its OpenAI-compatible
+    // API is at <address>/api, with an API key from Settings → Account in Open WebUI.
+    key: { name: 'Open WebUI API key', where: 'Settings → Account → API keys in your Open WebUI' },
+    needsBaseUrl: true,
+    listsModels: true,
+    defaults: { baseUrl: '', model: '' },
+    env: (k, o) => ({ OPENAI_API_KEY: k, OPENAI_BASE_URL: openWebuiBase(o.baseUrl), OPENAI_MODEL: o.model }),
+    help: 'Runs the models on your own Open WebUI (on your computer, a server or a Hugging Face Space) in Qwen Code, with an Open WebUI API key.',
+  },
 };
+
+// Open WebUI's OpenAI-compatible API is under /api. Takes the address as you'd open it in a browser
+// (https://you-open-webui.hf.space) or the API address itself.
+function openWebuiBase(url) {
+  const u = String(url || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
+  if (!u) return '';
+  return /\/(api|v1)$/i.test(u) ? u : `${u}/api`;
+}
 
 // ---------- finding the CLIs
 
@@ -265,4 +291,4 @@ function version(bin) {
   });
 }
 
-module.exports = { AGENTS, MAIN, findBin, findCommand, readKey, sealKey, options, envFor, commandLine, version, cliStatus, setAccountsBase, accountsOf, findAccount, createAccount, removeAccount, canAddAccounts, isMainAccount, withEnv, homeVar: (id) => HOME_VAR[id] || null };
+module.exports = { AGENTS, MAIN, openWebuiBase, findBin, findCommand, readKey, sealKey, options, envFor, commandLine, version, cliStatus, setAccountsBase, accountsOf, findAccount, createAccount, removeAccount, canAddAccounts, isMainAccount, withEnv, homeVar: (id) => HOME_VAR[id] || null };
