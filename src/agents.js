@@ -118,6 +118,24 @@ const AGENTS = {
     env: (k, o) => ({ OPENAI_API_KEY: k, OPENAI_BASE_URL: openWebuiBase(o.baseUrl), OPENAI_MODEL: o.model }),
     help: 'Runs the models on your own Open WebUI (on your computer, a server or a Hugging Face Space) in Qwen Code, with an Open WebUI API key.',
   },
+  venice: {
+    ownRulesFile: true, // reads GEMINI.md or QWEN.md, not AGENTS.md: the app passes AGENTS.md on
+    label: 'Venice',
+    vendor: 'Venice AI',
+    kind: 'acp',
+    bins: ['qwen'],
+    args: ['--acp', '--auth-type', 'openai'],
+    dirsArg: '--include-directories', // the workspace's other folders
+    install: () => npmInstall('@qwen-code/qwen-code'),
+    // Venice's API is OpenAI-compatible. Its models change often, so the Model menu lists them from
+    // /models, keeping the ones that can call tools (an agent needs that).
+    key: { name: 'Venice API key', url: 'https://venice.ai/settings/api' },
+    listsModels: true,
+    modelsPath: '/models?type=text',
+    defaults: { baseUrl: 'https://api.venice.ai/api/v1', model: 'z-ai-glm-5-3' },
+    env: (k, o) => ({ OPENAI_API_KEY: k, OPENAI_BASE_URL: o.baseUrl, OPENAI_MODEL: o.model }),
+    help: 'Runs Venice AI\'s models in Qwen Code (open source) with your own Venice API key.',
+  },
 };
 
 // Open WebUI's OpenAI-compatible API is under /api. Takes the address as you'd open it in a browser
@@ -126,6 +144,12 @@ function openWebuiBase(url) {
   const u = String(url || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
   if (!u) return '';
   return /\/(api|v1)$/i.test(u) ? u : `${u}/api`;
+}
+
+// The OpenAI-compatible API address an agent's runs use.
+function apiBase(settings, id, account) {
+  const o = options(settings, id, account);
+  return id === 'openwebui' ? openWebuiBase(o.baseUrl) : String(o.baseUrl || '').trim().replace(/\/+$/, '');
 }
 
 // ---------- finding the CLIs
@@ -291,4 +315,4 @@ function version(bin) {
   });
 }
 
-module.exports = { AGENTS, MAIN, openWebuiBase, findBin, findCommand, readKey, sealKey, options, envFor, commandLine, version, cliStatus, setAccountsBase, accountsOf, findAccount, createAccount, removeAccount, canAddAccounts, isMainAccount, withEnv, homeVar: (id) => HOME_VAR[id] || null };
+module.exports = { AGENTS, MAIN, openWebuiBase, apiBase, findBin, findCommand, readKey, sealKey, options, envFor, commandLine, version, cliStatus, setAccountsBase, accountsOf, findAccount, createAccount, removeAccount, canAddAccounts, isMainAccount, withEnv, homeVar: (id) => HOME_VAR[id] || null };
