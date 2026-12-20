@@ -1577,6 +1577,8 @@ function registerIpc() {
       hasKey: a.key ? !!agents.readKey(settings, id) : false,
       options: a.key ? agents.options(settings, id) : {},
       canLogin: !!a.login,
+      needsBaseUrl: !!a.needsBaseUrl,
+      listsModels: !!a.listsModels,
       canAddAccounts: agents.canAddAccounts(id),
       accounts: id === 'claude' ? [] : agents.accountsOf(settings, id).map((x) => ({ ...x, hasKey: a.key ? !!agents.readKey(settings, id, x.id) : false, options: a.key ? agents.options(settings, id, x.id) : {} })),
     }))
@@ -1616,6 +1618,8 @@ function registerIpc() {
     if (!bin) return { installed: false };
     const version = await agents.version(bin);
     if (a.key && !agents.readKey(settings, id, account)) return { installed: true, path: bin, version, loggedIn: false, detail: `Needs your ${a.key.name}` };
+    if (a.needsBaseUrl && !agents.options(settings, id, account).baseUrl) return { installed: true, path: bin, version, loggedIn: false, detail: 'Needs your Open WebUI address' };
+    if (a.needsBaseUrl && !agents.options(settings, id, account).model) return { installed: true, path: bin, version, loggedIn: false, detail: 'Pick a model: type its name as Open WebUI shows it' };
     try {
       if (a.kind === 'codex') {
         const r = await codexStatus(bin, env);
@@ -1657,10 +1661,21 @@ function registerIpc() {
     return null;
   });
   handle('agents:models', async (ctx, id) => {
+    if (agents.AGENTS[id] && agents.AGENTS[id].listsModels) return openWebuiModels(id).catch(() => []);
     if (id !== 'codex') return [];
     const bin = await agents.findBin('codex', settings);
     return bin ? codexModels(bin).catch(() => []) : [];
   });
+  // The models your Open WebUI offers, from its OpenAI-compatible /models list.
+  async function openWebuiModels(id) {
+    const key = agents.readKey(settings, id);
+    const base = agents.openWebuiBase(agents.options(settings, id).baseUrl);
+    if (!key || !base) return [];
+    const res = await net.fetch(`${base}/models`, { headers: { Authorization: `Bearer ${key}` } });
+    if (!res.ok) return [];
+    const body = await res.json();
+    return (body.data || body.models || []).filter((m) => m && m.id).map((m) => ({ id: m.id, label: m.name || m.id }));
+  }
   // Past conversations an agent keeps for this folder, and one of them as messages.
   // Each account keeps its own conversations (API-key agents share one history), so ask each one.
   handle('agents:sessions', async (ctx, id) => {
