@@ -5,6 +5,7 @@ Each release's notes, newest first. The release page on GitHub shows the same no
 ## 0.48.0
 
 - **Open WebUI as an agent.** Use the models on your own Open WebUI, wherever it runs (your computer, a server, a Hugging Face Space), in any chat. Settings → Agents → Open WebUI takes an API key (Settings → Account → API keys in Open WebUI) and the address you open it at, and the Model menu lists the models it offers. It runs through Qwen Code, like Qwen and DeepSeek, so it gets the same tools, modes and approvals.
+- **Venice AI as an agent.** Settings → Agents → Venice takes a Venice API key (venice.ai/settings/api) and runs Venice's models in Qwen Code, with the same tools, modes and approvals as Qwen and DeepSeek. The Model menu lists the Venice models that can use tools, so new ones show up as Venice adds them. It starts on GLM 5.3.
 
 ## 0.47.5
 

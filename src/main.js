@@ -1661,20 +1661,28 @@ function registerIpc() {
     return null;
   });
   handle('agents:models', async (ctx, id) => {
-    if (agents.AGENTS[id] && agents.AGENTS[id].listsModels) return openWebuiModels(id).catch(() => []);
+    if (agents.AGENTS[id] && agents.AGENTS[id].listsModels) return listedModels(id).catch(() => []);
     if (id !== 'codex') return [];
     const bin = await agents.findBin('codex', settings);
     return bin ? codexModels(bin).catch(() => []) : [];
   });
-  // The models your Open WebUI offers, from its OpenAI-compatible /models list.
-  async function openWebuiModels(id) {
+  // The models an OpenAI-compatible server offers (Open WebUI, Venice), from its /models list.
+  // Venice marks what each model can do: keep the ones that can call tools, since agents need that.
+  async function listedModels(id) {
     const key = agents.readKey(settings, id);
-    const base = agents.openWebuiBase(agents.options(settings, id).baseUrl);
+    const base = agents.apiBase(settings, id);
     if (!key || !base) return [];
-    const res = await net.fetch(`${base}/models`, { headers: { Authorization: `Bearer ${key}` } });
+    const res = await net.fetch(`${base}${agents.AGENTS[id].modelsPath || '/models'}`, { headers: { Authorization: `Bearer ${key}` } });
     if (!res.ok) return [];
     const body = await res.json();
-    return (body.data || body.models || []).filter((m) => m && m.id).map((m) => ({ id: m.id, label: m.name || m.id }));
+    return (body.data || body.models || [])
+      .filter((m) => m && m.id)
+      .filter((m) => {
+        const spec = m.model_spec || {};
+        // Offline models don't answer, and e2ee- models need their own encrypting client.
+        return !spec.offline && !/^e2ee-/.test(m.id) && !(spec.capabilities && spec.capabilities.supportsFunctionCalling === false);
+      })
+      .map((m) => ({ id: m.id, label: (m.model_spec && m.model_spec.name) || m.name || m.id }));
   }
   // Past conversations an agent keeps for this folder, and one of them as messages.
   // Each account keeps its own conversations (API-key agents share one history), so ask each one.
