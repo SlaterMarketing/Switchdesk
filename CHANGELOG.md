@@ -2,6 +2,46 @@
 
 Each release's notes, newest first. The release page on GitHub shows the same notes.
 
+## 0.47.5
+
+- **Claude chats get a browser that doesn't stop them setting secrets.** A chat with Claude in Chrome also follows Chrome's safety rules for the whole chat, and one of them is never to enter keys, tokens or passwords, even when you ask. So since 0.47.3, chats on a server with Chrome wouldn't set a Worker's secrets. Claude chats now get Switchdesk's own browser instead: Microsoft's Playwright MCP, driving a Chrome window on that computer. It opens, reads, clicks and fills pages, all chats share one browser profile so sites stay signed in, and it doesn't bring Chrome's rules with it. Settings → General → "Browser for Claude chats" picks it, Claude in Chrome or none. If you'd ticked "Let Claude use Chrome", or the server turned it on, you now have Switchdesk's browser.
+
+## 0.47.4
+
+- **Scheduled tasks run on Switchdesk on a server, with no screen open.** In a browser tab the page's timer only ran while the tab was open, so a server now runs the ⏲ scheduled tasks itself. Each run is a chat in its folder, listed under Chats when it's done, and **Run now** starts one on the server. Nobody is there to answer, so whatever would ask is told no and the agent says so in its summary. A task can bring Claude Code settings of its own (`settingsFile`). See host/README.md.
+- **Every hour between two times.** Every few hours can now keep to a window, such as every hour from 06:43 to 17:43 on weekdays.
+- **Times keep to your clock.** A scheduled task's times are on the clock of whoever set it up, also when a server in another time zone runs it, and across clock changes.
+
+## 0.47.3
+
+- **Claude chats can use Chrome.** Settings → General → "Let Claude use Chrome" starts new Claude chats with Claude in Chrome, so Claude can open, read and click pages in Chrome on that computer, signed in as you there. On a server with Chrome on its desktop it's on unless you turn it off.
+- **Installing git-lfs on the server no longer gets in the way of other installs.** In 0.47.2 it ran alongside the container's own setup and could take apt's lock while that setup installed Chrome and Claude Code, which then failed. It now runs once setup has finished, and waits for the lock.
+
+## 0.47.2
+
+- **Moving a project in parts keeps its folders where they were.** When a project was sent to Switchdesk on a server in several parts, a part that held only a folder with the project's own name (like BuzzOff/BuzzOff) was unpacked one level up. Parts now land exactly as sent.
+- **Git LFS on the server.** Switchdesk's service script now installs git-lfs (and any packages in `SWITCHDESK_APT_PACKAGES`) on every start, so repos that keep big files in LFS work there.
+
+## 0.47.1
+
+- **Move your projects onto Switchdesk on a server.** Switchdesk on a server takes a project folder from another computer, with its Claude Code chats, and puts them where it can work on them: the folder in its projects folder and listed in Desk's projects, and the chats under Chats, ready to carry on there. The rest of each folder's Claude Code data comes too: its chats' subagents and its Claude memory. See host/README.md.
+
+## 0.47.0
+
+- **The whole of Switchdesk, from any browser, running on your server.** Start Switchdesk on a server with `--serve` and it runs with no windows, serving its own screen to your browsers: every project, chat, file, setting and past Claude Code session on that server, the same app as on your computer. Each screen is a window that lives on the server, so closing a tab or putting your phone down leaves its chats working, and opening it again brings them back mid-reply, with what they're waiting on you for. A second device opening the same folder joins that window. See host/README.md.
+- **Switchdesk fits a phone.** On a phone-sized screen it's Desk at full width, with your projects and chats in a drawer (☰) and anything you open over the chat, with **‹ Chat** to go back.
+- **A reload no longer loses a running chat.** Reloading the window (View → Reload) picks its running chats up again instead of leaving them working out of sight.
+- **A plan shown twice opens once.** Picking a chat up again no longer opens a second tab for the same plan.
+
+## 0.46.0
+
+- **Run chats on a server, so they keep going when your computer is off.** New: **Switchdesk Host**, a small program you run on a server of yours next to Claude Code (`node bin/switchdesk-host.js`, see host/README.md). Add it in **Settings → Servers** with its address and token, and its chats show in the sidebar above this computer's, marked **Needs you** or **Working**. Click one to open it in the chat panel: the conversation, Allow and Deny on what it's waiting for (or an answer, for Claude's questions and plans), **Stop**, and a box to message it, which steers it while it works. **＋** by the server's name starts a chat there, in any of its projects.
+- **No more chats stuck on a prompt.** On the server, Switchdesk's permission rules answer Claude Code's prompts in code: commands, edits, web and browser tools run, the always-ask list (`rm -rf`, force pushes and so on) comes to you, and a deny list is never run. They're set in the host's settings.json.
+- **Your phone, from anywhere.** The host serves the same page as Settings → Phone over its own HTTPS address, so you can check in and approve things away from home Wi-Fi. **Sign in a phone** in Settings → Servers gives the code. The phone page on your computer shows the server's chats too, so one page covers both.
+- **Notifications when a chat needs you or finishes,** through ntfy or any webhook, with a link straight to the chat.
+- **Choose whether messages steer or queue in Desk.** Settings → General has a new switch, **Steer Claude with messages you send while it works**, on by default. On, a message you send while Claude works goes into the running turn and Claude takes it in at its next step, as in 0.43.0. Off, Desk queues it like Code does: it waits its turn, you can edit or remove it, and Enter in the empty box sends it now. Alt+Enter still starts a message in a chat of its own either way. It takes effect straight away, even on a chat that's already working.
+- **Codex starts again on Windows.** With the Preview tools on (the default), every Codex chat on Windows stopped at once with "invalid type: string, expected a sequence in `mcp_servers.switchdesk_preview.args`". Windows was stripping the quotes from the settings Switchdesk hands Codex for its Preview tools. They're now written in a form that gets through unchanged, and paths with spaces in them (a Windows username like "Jo Smith") get through whole too. ([#18](https://github.com/slatermarketing/switchdesk/issues/18))
+
 ## 0.45.0
 
 - **Agents no longer credit themselves in your commits and pull requests.** By default, Switchdesk now turns off the lines agents add about themselves: Claude Code's "Co-Authored-By: Claude" trailer, "Generated with Claude Code" and session link, Copilot's "Co-authored-by" trailer and Cursor's commit and PR attribution, and it tells every agent (Codex, Gemini, Qwen, Kimi and DeepSeek too) to leave them out. To have them back, turn on **Let agents credit themselves in commits and pull requests** in Settings → General. It applies to chats you start after changing it. Switchdesk changes only those keys in Copilot's and Cursor's own settings files and puts back what was there when you turn credit on again. Codex's own trailer also follows the commit attribution setting in your ChatGPT account.
