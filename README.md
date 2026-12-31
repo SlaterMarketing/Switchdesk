@@ -218,7 +218,8 @@ Switchdesk has no account, no analytics and no telemetry. It doesn't send your c
 - **Tab autocomplete** sends code near your cursor to GitHub's Copilot language server when you're signed in to Copilot, or to DeepSeek or Qwen with your key. Settings → Autocomplete turns it off.
 - **Updates** are checked against this repository's releases on GitHub.
 - **Search by meaning** (off unless you turn it on) downloads a small model from Hugging Face and its runtime from jsDelivr once, then runs on your computer. Nothing is sent anywhere.
-- **Phone check-in** (off unless you turn it on) is served on your own network or Tailscale only. A phone has to scan the QR code before it can see anything.
+- **Phone check-in** (off unless you turn it on) is served on your own network or Tailscale only. A phone has to scan the QR code or type a one-time code before it can see anything.
+- **Switchdesk on a server** (only if you set it up) runs on a server of yours and serves your own browsers. **Notifications** from it go to the ntfy server or webhook you choose.
 - **Report a problem** opens a GitHub issue in your browser with your version and system filled in. Nothing is sent until you submit it there.
 
 ## Terms

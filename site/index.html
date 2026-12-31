@@ -244,7 +244,7 @@ td code { color: var(--teal); background: color-mix(in srgb, var(--teal) 8%, tra
 .footnote { margin-top: 16px; color: var(--faint); font-size: 14px; max-width: 60em; }
 
 /* Modes */
-.modes { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.modes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .mode { padding: 26px 24px 28px; border-right: 1px solid var(--line); display: grid; gap: 10px; align-content: start; background: var(--panel); }
 .mode:last-child { border-right: 0; }
 .mode h3 { font-size: 26px; font-weight: 700; display: grid; gap: 8px; }
@@ -488,15 +488,14 @@ footer .legal { max-width: 46em; }
   <section id="modes">
     <div class="wrap">
       <div class="sec-head">
-        <span class="eyebrow">Five modes</span>
+        <span class="eyebrow">Four modes</span>
         <h2>Decide how much it can touch.</h2>
       </div>
       <div class="modes">
         <div class="mode"><h3>Ask <small>READ ONLY</small></h3><p>Answers questions about your code and never edits a file. Commands that only look, like <code>ls</code> or <code>git log</code>, run without asking.</p></div>
         <div class="mode"><h3>Plan <small>THINK FIRST</small></h3><p>Researches, then opens the plan in its own tab, with to-dos that tick off as the agent builds. Edit it, then choose <b>Build it</b> or <b>Keep planning</b>.</p></div>
-        <div class="mode"><h3>Agent <small>HANDS ON</small></h3><p>Edits files without asking. Commands run by your rules, and anything else gets an Allow, Always allow or Deny card.</p></div>
+        <div class="mode"><h3>Agent <small>HANDS ON</small></h3><p>Edits files and runs commands. Settings → Permissions decides what asks first, with an Allow, Always allow or Deny card, or you can skip prompts altogether.</p></div>
         <div class="mode"><h3>Debug <small>FIND THE CAUSE</small></h3><p>Adds temporary logging, asks you to reproduce the bug, then fixes the cause from the logs and cleans up. Works with every agent.</p></div>
-        <div class="mode"><h3>Auto <small>CLAUDE CODE</small></h3><p>Claude Code's auto mode. A safety classifier approves actions and sends you anything it won't.</p></div>
       </div>
       <p class="modes-note">Cycle modes with <kbd>Ctrl</kbd> <kbd>.</kbd> or <kbd>Shift</kbd> <kbd>Tab</kbd> in the chat box.</p>
     </div>
@@ -507,14 +506,14 @@ footer .legal { max-width: 46em; }
       <div class="sec-head">
         <span class="eyebrow">Not a coder? Use Desk</span>
         <h2>The same agents, <span class="grad">without the code.</span></h2>
-        <p>Flip the switch in the top right to <b>Desk</b> and Switchdesk becomes a plain chat with your agent. Point it at a folder of notes, spreadsheets or documents, and ask for a brief, a report, an email or a plan. Everything it makes shows beside the chat with a preview, ready to open in Word or wherever you work.</p>
+        <p>Flip the switch in the top right to <b>Desk</b> and Switchdesk becomes a plain chat with your agent, laid out like Claude's desktop app. Make a project for a client or a job, give it instructions, and ask for a brief, a report, an email or a plan. Everything it makes shows as a card under the reply, opens beside the chat, and stays listed in Files.</p>
       </div>
       <figure class="desk-shot">
         <img src="screens/desk.png" alt="The Desk view: Claude turns call notes into a launch brief, shown with a preview beside the chat" loading="lazy" width="1440" height="900">
       </figure>
       <div class="desk-points">
-        <div><h3>Your files, your plan</h3><p>Work in any folder, or none. It runs on the Claude, ChatGPT or Copilot plan you already pay for.</p></div>
-        <div><h3>See what it made</h3><p>Every file the agent writes is listed with a preview, and Undo puts it back how it was.</p></div>
+        <div><h3>Projects, your plan</h3><p>Each project has its own folder, chats and instructions. It runs on the Claude, ChatGPT or Copilot plan you already pay for.</p></div>
+        <div><h3>See what it made</h3><p>PDFs, pages, decks and documents show as themselves beside the chat. Open them in their own app, or find them again in Files.</p></div>
         <div><h3>Asks in plain words</h3><p>"Claude wants to run a command on your computer", with what it's for. You allow or deny.</p></div>
       </div>
     </div>
@@ -542,9 +541,9 @@ footer .legal { max-width: 46em; }
             <div class="feat"><h4>Same prompt, several agents</h4><p>Send one message to Claude, Codex, Cursor and the rest. Each works in its own copy of the folder; <b>Use this one</b> merges the winner.</p></div>
             <div class="feat"><h4>The Board</h4><p>Every chat's work in columns: needs you, running, ready to review and pull request open, each with its next step.</p></div>
             <div class="feat"><h4>Second opinion</h4><p>A different agent reviews your changes without touching them. Its findings show in the editor, each with <b>Fix</b>.</p></div>
-            <div class="feat"><h4>Parallel agents</h4><p>Any chat can work in its own git worktree. <b>Merge into my folder</b> brings its changes back for inline review.</p></div>
+            <div class="feat"><h4>Long runs, overnight</h4><p>Press 🌙 and say what you want done. The agent plans it as milestones, each runs in a fresh chat with its own check, a second agent reviews it, and Switchdesk commits it on the run's branch.</p></div>
           </div>
-          <p class="also"><span>Also</span> Scheduled tasks · Subagents you can open</p>
+          <p class="also"><span>Also</span> Parallel agents · Scheduled tasks · Subagents you can open · Work handed over from Claude Desktop or Cursor</p>
         </div>
         <div class="group">
           <div><h3>From issue to merged PR</h3><p>The whole GitHub loop, without leaving the app.</p></div>
@@ -571,7 +570,7 @@ footer .legal { max-width: 46em; }
             <div class="feat"><h4>@codebase</h4><p>Finds the parts of the project your message is about and attaches them. The search model runs on your computer.</p></div>
             <div class="feat"><h4>@ anything else</h4><p>A file, folder, web page, your uncommitted changes or terminal output. <kbd>Ctrl</kbd> <kbd>L</kbd> adds the selection.</p></div>
             <div class="feat"><h4>Connect any service</h4><p>Ask any agent to "connect me to Linear", or Jira, Notion or Sentry. Switchdesk opens the sign-in, keeps it safe, and the tools are ready from your next message.</p></div>
-            <div class="feat"><h4>Queue and steer</h4><p>Type while it works and the message waits its turn. Press Enter again to interrupt and steer mid-task.</p></div>
+            <div class="feat"><h4>Steer it mid-task</h4><p>Send a message while Claude works and it changes course at its next step, without starting over. Or queue it, or start it in a new chat that runs alongside.</p></div>
           </div>
           <p class="also"><span>Also</span> Attach Word, PDF, Excel and PowerPoint files · Dictation</p>
         </div>
@@ -589,11 +588,11 @@ footer .legal { max-width: 46em; }
           <div><h3>Any folder, any machine</h3><p>Work wherever your code lives, and check in from wherever you are.</p></div>
           <div class="feats">
             <div class="feat"><h4>SSH folders</h4><p>Open a folder on another machine. Files, git, the terminal, agents, tests and the debugger all run there, with your own SSH keys.</p></div>
-            <div class="feat"><h4>Multi-folder workspaces</h4><p>Add a shared library or the backend to the window. Every agent can read and change all of them.</p></div>
-            <div class="feat"><h4>Check in from your phone</h4><p>Scan a QR code and your phone shows every chat. Allow or deny what an agent is waiting on, read its replies or send a new message. With Tailscale it works away from home too.</p></div>
+            <div class="feat"><h4>Run it on your server</h4><p>Start Switchdesk on a server and open it in any browser, your phone included. Chats keep working with your computer off, and scheduled tasks run there too.</p></div>
+            <div class="feat"><h4>Check in from your phone</h4><p>Scan a QR code or type a six-digit code, and your phone shows the chats from every window. Allow what an agent is waiting on, or send it a message. Tailscale or your server take it beyond home Wi-Fi.</p></div>
             <div class="feat"><h4>Picks up where you left off</h4><p>Reopen a folder and your files, chats, plans, place in each file and half-written message come back.</p></div>
           </div>
-          <p class="also"><span>Also</span> Several windows</p>
+          <p class="also"><span>Also</span> Several windows · Multi-folder workspaces · Notifications through ntfy or a webhook</p>
         </div>
         <div class="group">
           <div><h3>The rest of the desk</h3><p>The tools you'd otherwise keep in other windows.</p></div>
@@ -603,7 +602,7 @@ footer .legal { max-width: 46em; }
             <div class="feat"><h4>Plan limits at a glance</h4><p>A status bar meter shows how much of the 5-hour and weekly limits you've used, and Usage breaks it down by agent and account.</p></div>
             <div class="feat"><h4>Updates itself</h4><p>On Windows and Linux, new versions download in the background and install with one click. On a Mac, the status bar tells you when one is out.</p></div>
           </div>
-          <p class="also"><span>Also</span> Command palette · Your shortcuts</p>
+          <p class="also"><span>Also</span> Command palette · Your shortcuts · Open with Switchdesk · Agents leave their names out of your commits</p>
         </div>
       </div>
     </div>
@@ -634,7 +633,7 @@ footer .legal { max-width: 46em; }
         <div>
           <svg viewBox="0 0 24 24" fill="none" stroke="var(--indigo)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6l8-3z"/><path d="M12 9v4M12 16.5v.01"/></svg>
           <h3>Risky commands always ask</h3>
-          <p>Commands like <code>rm -rf</code>, <code>git push --force</code> and <code>terraform apply</code> ask you first, even in Auto mode or with prompts skipped.</p>
+          <p>Commands like <code>rm -rf</code>, <code>git push --force</code> and <code>terraform apply</code> still ask you first when other prompts are skipped, unless you turn that off too.</p>
         </div>
       </div>
     </div>
@@ -671,8 +670,8 @@ footer .legal { max-width: 46em; }
           <details open><summary>Does it cost anything?</summary><p>No. Switchdesk is free and MIT licensed. You use the plans and API keys you already have with each agent's maker, and they bill you as they normally would.</p></details>
           <details><summary>Which systems does it run on?</summary><p>Windows 10 and 11, macOS on Apple Silicon or Intel, and Linux as an AppImage. Every release has all of them, or you can run it from source anywhere Node runs.</p></details>
           <details><summary>My computer warns me about the installer. Is that normal?</summary><p>On Windows, yes. The Windows installer isn't code-signed yet, because that needs a paid certificate, so click <b>More info</b>, then <b>Run anyway</b>. The Mac app is signed and notarised by Apple, so it opens without a warning.</p></details>
-          <details><summary>Can it work on code on another machine?</summary><p>Yes. File → Open Folder over SSH opens a folder on a server or another computer, using your own SSH keys. The agents, git, terminal, tests and debugger all run there.</p></details>
-          <details><summary>Can I check on it from my phone?</summary><p>Yes. Turn it on in Settings → Phone and scan the QR code. Your phone's browser then shows every chat, and you can answer what an agent is waiting on or send it a message. It's off until you turn it on, and works on your Wi-Fi, or anywhere with Tailscale.</p></details>
+          <details><summary>Can it work on code on another machine?</summary><p>Yes. File → Open Folder over SSH opens a folder on a server or another computer, using your own SSH keys, and the agents, git, terminal, tests and debugger all run there. You can also run the whole of Switchdesk on a server and open it from any browser, so chats keep going when your computer is off.</p></details>
+          <details><summary>Can I check on it from my phone?</summary><p>Yes. Turn it on in Settings → Phone, then scan the QR code or type the six-digit code. Your phone's browser shows the chats from every window, and you can answer what an agent is waiting on or send it a message. It's off until you turn it on, and works on your Wi-Fi, with Tailscale, or from anywhere when Switchdesk runs on your server.</p></details>
           <details><summary>Can I switch agents in the middle of a chat?</summary><p>Yes. Pick another agent or Claude account from the menu in the chat box. The new agent gets the conversation so far and carries on where the last one left off, and your files stay as they were.</p></details>
         </div>
         <div>
