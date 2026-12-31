@@ -727,12 +727,16 @@ function localFilePath(src) {
   if (!src || /^(data:|blob:|https?:|mailto:|#)/i.test(src)) return null;
   if (/^file:/i.test(src)) {
     try {
-      src = decodeURIComponent(new URL(src).pathname);
+      const u = new URL(src);
+      if (u.host && u.host !== 'localhost') return null; // file://host/share is a network path
+      src = decodeURIComponent(u.pathname);
     } catch {
       return null;
     }
     if (/^\/[A-Za-z]:\//.test(src)) src = src.slice(1); // file:///C:/… on Windows
   } else if (!src.startsWith('/') && !src.startsWith('~/') && !/^[A-Za-z]:[\\/]/.test(src)) return null;
+  // `//host/share` and `\\host\share` are network paths: showing one would make Windows connect out.
+  if (/^[\\/]{2}/.test(src)) return null;
   return src.replace(/[?#].*$/, '');
 }
 
@@ -756,8 +760,12 @@ function workspaceRel(src) {
   const rel = parts.join('/');
   // A file the tree knows, or a path that clearly names one (`shot.png`) even before the watcher
   // has caught up with a file the agent just made.
-  return rel && (state.fileSet.has(rel) || /\.[^/]+$/.test(rel)) ? rel : null;
+  return rel && (state.fileSet.has(rel) || LINKABLE_EXT.test(rel)) ? rel : null;
 }
+
+// The kinds of file an agent links to before the tree has caught up. A bare `example.com` is a web
+// address, not a file.
+const LINKABLE_EXT = /\.(png|jpe?g|gif|webp|svg|html?|pdf|md|txt|csv|json|ya?ml|docx?|xlsx?|pptx?|zip|mp4|mov|webm|mp3|wav|log)$/i;
 
 // The absolute path of a file in the tree, extra folders included.
 function toAbs(rel) {
@@ -776,7 +784,7 @@ function openLocalFile(p) {
   // `toRel` maps a path inside the folder to its tree name; anything still absolute is elsewhere.
   if (rel && (state.fileSet.has(rel) || !isAbsPath(rel))) {
     const chat = activeChat();
-    if (chat && document.body.classList.contains('desk')) return showMade(chat, { rel, external: false, made: true, at: Date.now() });
+    if (chat && document.body.classList.contains('desk')) return showMade(chat, { rel, external: false, made: true, mentioned: true, at: Date.now() });
     return openFile(rel);
   }
   if (!isAbsPath(p)) return toast(`Couldn't find ${p} in this folder.`);

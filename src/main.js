@@ -1849,17 +1849,41 @@ function registerIpc() {
   // else opens in its own app.
   const linkedPath = (p) => {
     p = String(p || '');
+    // A network path (\\host\share, //host/share) would make Windows connect to that host and offer
+    // the user's sign-in, just from showing a reply. Only files on this computer.
+    if (/^[\\/]{2}/.test(p)) throw new Error('Not a file on this computer.');
     if (p === '~' || p.startsWith('~/')) p = path.join(os.homedir(), p.slice(2));
     if (!path.isAbsolute(p)) throw new Error('Not a file path.');
     return path.normalize(p);
   };
+  const LINKED_IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+  // Runs as soon as a reply shows, with no click: only a real image file of a sane size is read, so
+  // a link to a device or a pipe can't hang the app.
   handle('path:image', async (ctx, p) => {
-    const r = await extract(linkedPath(p));
-    if (r.kind !== 'image') throw new Error('That file is not an image.');
-    return { mediaType: r.mediaType, data: r.data };
+    const abs = linkedPath(p);
+    const mediaType = LINKED_IMAGES[path.extname(abs).toLowerCase()];
+    if (!mediaType) throw new Error('That file is not an image.');
+    const st = await fsp.stat(abs);
+    if (!st.isFile()) throw new Error('That file is not an image.');
+    if (st.size > 5 * 1024 * 1024) throw new Error('That image is over 5 MB.');
+    return { mediaType, data: (await fsp.readFile(abs)).toString('base64') };
   });
+  // Reply text can come from a page or a file the agent read, so a link opens in its own app only
+  // when it's a file an agent made or one in the open folders. Anything else is shown in its folder,
+  // never run.
   handle('path:open', async (ctx, p) => {
-    const err = await shell.openPath(linkedPath(p));
+    const abs = linkedPath(p);
+    let trusted = madeFiles().isKnown(abs);
+    if (!trusted) {
+      try {
+        resolveInWorkspace(ctx, abs);
+        trusted = true;
+      } catch {
+        /* outside the open folders */
+      }
+    }
+    if (!trusted) return shell.showItemInFolder(abs);
+    const err = await shell.openPath(abs);
     if (err) throw new Error(err);
   });
 
