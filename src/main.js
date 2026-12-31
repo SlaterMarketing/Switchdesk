@@ -10,6 +10,7 @@ const cli = require('./claude-cli');
 const jupyter = require('./jupyter');
 const remote = require('./remote');
 const { ChatSession } = require('./session');
+const browserMcp = require('./browser-mcp');
 const { TurnSnapshot, MultiSnapshot, git, writeTree, diffTrees, blob, isGitRepo, gitRoot } = require('./snapshots');
 const gitops = require('./gitops');
 const terminal = require('./terminal');
@@ -18,6 +19,10 @@ const updater = require('./updater');
 const search = require('./search');
 const worktrees = require('./worktrees');
 const linear = require('./linear');
+const { WebWindow } = require('./webwin');
+const { createScheduler } = require('./server-schedules');
+const scheduleTime = require('../renderer/schedule-time');
+const web = require('./web');
 const github = require('./github');
 const accounts = require('./accounts');
 const debuglog = require('./debuglog');
@@ -27,6 +32,7 @@ const handoff = require('./handoff');
 const mcpConnect = require('./mcp-connect');
 const { createGateway, known: knownMcp } = require('./mcp-gateway');
 const phone = require('./phone');
+const servers = require('./servers');
 const tests = require('./tests');
 const usage = require('./usage');
 const codebase = require('./codebase');
@@ -56,6 +62,12 @@ let loginHandle = null;
 let loginCtx = null; // the window that started the Claude sign-in
 let quitting = false;
 let lastUpdate = null; // the updater's latest news, for windows opened later
+// Switchdesk on a server (--serve): no windows of its own. Browsers open its screen instead (web.js),
+// and each tab is a window that lives here (webwin.js), with its chats running whether or not a
+// screen is looking.
+const SERVE = process.argv.includes('--serve') || !!process.env.SWITCHDESK_SERVE;
+const ipcHandlers = new Map(); // channel -> handler, for the browser's calls as well as Electron's
+let lastWebCtx = null; // the browser window that last asked for something: links and pickers go to it
 
 // The app used to be called Claude Desk. Keep using that data folder if it exists, so settings,
 // extra accounts and parallel-agent copies carry over.
@@ -217,18 +229,40 @@ function askWindow(ctx, what, args) {
   });
 }
 const liveWindows = () => [...contexts.values()].filter((c) => c.win && !c.win.isDestroyed());
+// A server's chat on the phone is "s:<server>:<chat>", and its projects "s:<server>:<project>".
+const serverOf = (id) => {
+  const m = /^s:([^:]+):(.*)$/.exec(String(id || ''));
+  const s = m && (settings.servers || []).find((x) => x.id === m[1]);
+  return s ? { s, rest: m[2] } : null;
+};
 async function phoneAsk(what, args = {}) {
+  const remote = serverOf(what === 'new' ? args.workspace : args.chat);
+  if (remote) {
+    if (what === 'new') {
+      const r = await servers.call(remote.s, '/api/new', { ...args, workspace: remote.rest });
+      return r.chat ? { chat: `s:${remote.s.id}:${r.chat}` } : r;
+    }
+    return servers.call(remote.s, `/api/${what}`, { ...args, chat: remote.rest });
+  }
   const wins = liveWindows();
-  if (!wins.length) return { error: 'No Switchdesk window is open on your computer.' };
+  const onServers = what === 'state' ? await servers.stateOf(settings.servers) : [];
+  if (!wins.length && !onServers.length) return { error: 'No Switchdesk window is open on your computer.' };
   if (what === 'state') {
     const parts = await Promise.all(wins.map((c) => askWindow(c, 'state').then((r) => ({ c, r }), () => null)));
-    const chats = parts.flatMap((x) => (x && x.r && x.r.chats ? x.r.chats.map((ch) => ({ ...ch, id: `${x.c.id}:${ch.id}`, workspace: String(x.c.id) })) : []));
+    // Each server's chats and projects, beside this computer's.
+    const fromServers = onServers.flatMap((sv) => sv.chats.map((ch) => ({ ...ch, id: `s:${sv.id}:${ch.id}`, workspace: `s:${sv.id}:${ch.workspace}`, folder: `${sv.name}${ch.folder ? ` · ${ch.folder}` : ''}` })));
+    const serverSpaces = onServers.flatMap((sv) => sv.workspaces.map((w) => ({ id: `s:${sv.id}:${w.id}`, name: w.id === 'home' ? sv.name : `${sv.name} · ${w.name}`, waiting: !!w.waiting })));
+    const chats = parts.flatMap((x) => (x && x.r && x.r.chats ? x.r.chats.map((ch) => ({ ...ch, id: `${x.c.id}:${ch.id}`, workspace: String(x.c.id) })) : [])).concat(fromServers);
     const rank = (ch) => (ch.waiting ? 0 : ch.busy ? 1 : 2);
     chats.sort((a, b) => rank(a) - rank(b));
     // Every window, chats or not, so the phone can start a chat in any of them.
-    const workspaces = parts.filter((x) => x && x.r && !x.r.error).map((x) => ({ id: String(x.c.id), name: x.r.folder || 'No folder', waiting: chats.some((ch) => ch.workspace === String(x.c.id) && ch.waiting) }));
+    const workspaces = parts
+      .filter((x) => x && x.r && !x.r.error)
+      .map((x) => ({ id: String(x.c.id), name: x.r.folder || 'No folder', waiting: chats.some((ch) => ch.workspace === String(x.c.id) && ch.waiting) }))
+      .concat(serverSpaces);
     return { computer: os.hostname().replace(/\.local$/, ''), workspaces, chats };
   }
+  if (!wins.length) return { error: 'No Switchdesk window is open on your computer.' };
   if (what === 'new') {
     const focused = wins.find((c) => String(c.id) === String(args.workspace)) || ctxOfWindow(BrowserWindow.getFocusedWindow()) || wins[0];
     const r = await askWindow(focused, 'new', args);
@@ -607,6 +641,11 @@ async function openFolder(ctx, dir) {
   dir = path.resolve(dir);
   // Already open in another window: go to it, the way Cursor does.
   const other = windowWith(dir, ctx);
+  if (other && ctx.web && other.web) {
+    // Another screen has it open: this tab shows that window instead, with its chats.
+    sendTo(ctx, 'web-attach', { window: other.webKey });
+    return { elsewhere: true, root: dir, name: path.basename(dir) };
+  }
   if (other) {
     focusWindow(other);
     return { elsewhere: true, root: dir, name: path.basename(dir) };
@@ -697,7 +736,12 @@ function saveExtra(ctx) {
 function rememberWindows() {
   if (quitting) return;
   for (const c of contexts.values()) noteBounds(c);
-  settings.openWindows = [...contexts.values()].filter((c) => c.workspace).map(folderKey);
+  if (SERVE) {
+    // The browser windows' folders, so a tab picks its folder up again after the server restarts.
+    const keep = { ...(settings.webWindows || {}) };
+    for (const c of contexts.values()) if (c.web && c.webKey) keep[c.webKey] = c.workspace ? folderKey(c) : null;
+    settings.webWindows = Object.fromEntries(Object.entries(keep).filter(([, d]) => d).slice(-100));
+  } else settings.openWindows = [...contexts.values()].filter((c) => c.workspace && !c.web).map(folderKey);
   saveSettings();
 }
 
@@ -705,6 +749,7 @@ function rememberWindows() {
 // or an update instead of stacked on top of the others.
 function noteBounds(ctx) {
   const win = ctx.win;
+  if (ctx.web) return;
   if (!win || win.isDestroyed() || win.isMinimized() || !ctx.workspace) return;
   const maximized = win.isMaximized() || win.isFullScreen();
   const prev = (settings.windowBounds || {})[folderKey(ctx)];
@@ -1045,9 +1090,36 @@ function backgroundTurn(ctx, chatId, chat, ev) {
 function denyPending(chat, message) {
   for (const resolve of chat.approvals.values()) resolve({ behavior: 'deny', message });
   chat.approvals.clear();
+  if (chat.asks) chat.asks.clear();
 }
 
-async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount }) {
+// The browser Claude chats get: 'playwright' (Switchdesk's own, browser-mcp.js), 'chrome' (Claude in
+// Chrome, --chrome) or 'off'. The setting when it's been set; otherwise SWITCHDESK_CLAUDE_BROWSER, which
+// the server install sets when Chrome is on the server's desktop. Before 0.47.5 this was a Chrome
+// checkbox: having ticked it, or the server's SWITCHDESK_CLAUDE_CHROME=1, now means Switchdesk's own
+// browser, because a chat with Claude in Chrome takes on Chrome's safety rules for the whole chat and
+// one of them is never to enter keys or tokens, which stops chats from setting secrets.
+const BROWSERS = ['playwright', 'chrome', 'off'];
+function claudeBrowser(settings) {
+  if (BROWSERS.includes(settings.claudeBrowser)) return settings.claudeBrowser;
+  if (BROWSERS.includes(process.env.SWITCHDESK_CLAUDE_BROWSER)) return process.env.SWITCHDESK_CLAUDE_BROWSER;
+  if (typeof settings.claudeChrome === 'boolean') return settings.claudeChrome ? 'playwright' : 'off';
+  return process.env.SWITCHDESK_CLAUDE_CHROME === '1' ? 'playwright' : 'off';
+}
+
+// Switchdesk's browser for a new chat, started if need be. A chat still opens without it if it
+// can't start, and says why.
+async function browserFor(ctx, chatId) {
+  try {
+    const url = await browserMcp.ensure({ dataDir: app.getPath('userData') });
+    return { name: browserMcp.NAME, config: browserMcp.configFor(url) };
+  } catch (e) {
+    sendTo(ctx, 'chat-event', { chatId, ev: { type: 'system', subtype: 'notice', text: `The browser didn't start, so this chat has none: ${e.message}` } });
+    return null;
+  }
+}
+
+async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount, extraSettings }) {
   const a = agents.AGENTS[agent] ? agents.AGENTS[agent] : agents.AGENTS.claude;
   agent = agents.AGENTS[agent] ? agent : 'claude';
   // In an SSH folder the agent's CLI is the host's, found on its PATH there.
@@ -1082,7 +1154,9 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
     mode,
     unrestricted: permissions.policyOf(settings).skipAll,
     askRules: permissions.claudeAskRules(settings),
-    cliSettings: attribution.claudeSettings(settings),
+    cliSettings: { ...attribution.claudeSettings(settings), ...(extraSettings || {}) },
+    chrome: agent === 'claude' && !ctx.remote && claudeBrowser(settings) === 'chrome',
+    browser: agent === 'claude' && !ctx.remote && claudeBrowser(settings) === 'playwright' ? await browserFor(ctx, chatId) : null,
     note: attribution.instruction(settings),
     holdAuto: permissions.policyOf(settings).ask.length > 0,
     onEvent: (ev) => {
@@ -1095,6 +1169,7 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
       if (ev.type === 'result' && chat.steers && chat.steers.length) ev.steerNext = true;
       sendTo(ctx, 'chat-event', { chatId, ev });
       if (ev.type === 'result') finishTurn(chatId, chat);
+      if (ev.type === 'result' && scheduledRuns.has(key)) endScheduledRun(key, !ev.is_error, chat);
     },
     onPermission: (req) =>
       new Promise((resolve) => {
@@ -1115,13 +1190,18 @@ async function openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode,
           }
           return resolve(auto.behavior === 'allow' ? { behavior: 'allow', updatedInput: req.input } : { behavior: 'deny', message: auto.message });
         }
+        // A scheduled run on a server has nobody to ask: it's told no, and carries on without it.
+        if (scheduledRuns.has(key)) return resolve({ behavior: 'deny', message: UNATTENDED_NO });
         const reqId = crypto.randomUUID();
         chat.approvals.set(reqId, resolve);
         const allowRules = permissions.SHELL_TOOLS.has(req.toolName) ? permissions.allowRulesFor(req.input && (req.input.command || req.input.cmd)) : undefined;
-        sendTo(ctx, 'approval-request', { chatId, reqId, toolName: req.toolName, input: req.input, description: req.description, askRule: req.askRule, allowRules });
+        const ask = { chatId, reqId, toolName: req.toolName, input: req.input, description: req.description, askRule: req.askRule, allowRules };
+        (chat.asks ||= new Map()).set(reqId, ask); // for a screen that opens this window later
+        sendTo(ctx, 'approval-request', ask);
       }),
     onExit: async ({ code, stderr }) => {
       denyPending(chat, 'Claude Code stopped.');
+      if (scheduledRuns.has(key)) endScheduledRun(key, false, chat);
       if (chats.get(key) === chat) chats.delete(key);
       if (chat.turn) await finishTurn(chatId, chat);
       if (!chat.closing) sendTo(ctx, 'chat-exit', { chatId, code, stderr });
@@ -1210,7 +1290,7 @@ function beginSnapshot(ctx, chat) {
   return new MultiSnapshot([new TurnSnapshot(chat.cwd), ...extra.map((r) => new TurnSnapshot(r.dir, r.key))]).begin();
 }
 
-async function chatSend(ctx, chatId, { content, mode, model, effort, sessionId, resumeAt, cwd, account, agent, agentAccount }) {
+async function chatSend(ctx, chatId, { content, mode, model, effort, sessionId, resumeAt, cwd, account, agent, agentAccount, extraSettings }) {
   if (!accounts.exists(settings, account)) account = folderAccount(ctx);
   agent = agents.AGENTS[agent] ? agent : 'claude';
   agentAccount = agent !== 'claude' && agents.findAccount(settings, agent, agentAccount) ? agentAccount || agents.MAIN : agents.MAIN;
@@ -1238,7 +1318,7 @@ async function chatSend(ctx, chatId, { content, mode, model, effort, sessionId, 
   // A chat that was put to sleep picks up its conversation where it left off.
   if (!sessionId && asleep.has(key)) sessionId = asleep.get(key);
   asleep.delete(key);
-  if (!chat || !chat.session.alive) chat = await openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount });
+  if (!chat || !chat.session.alive) chat = await openChat(ctx, chatId, { sessionId, resumeAt, model, effort, mode, cwd, account, agent, agentAccount, extraSettings });
   else await chat.session.setModel(model);
   const started = Date.now();
   const turn = { id: crypto.randomUUID(), snap: await beginSnapshot(ctx, chat), blocks: new Map(), started, made: made.collector() };
@@ -1336,6 +1416,7 @@ function answerApproval(ctx, chatId, reqId, decision) {
   const resolve = chat && chat.approvals.get(reqId);
   if (!resolve) return;
   chat.approvals.delete(reqId);
+  if (chat.asks) chat.asks.delete(reqId);
   resolve(decision);
 }
 
@@ -1370,9 +1451,10 @@ function registerIpc() {
   // Every handler gets the window it was called from.
   // In an SSH folder, what works on the host has its own handler (REMOTE below); what only works on
   // this machine's files gives an empty answer instead of touching a local path of the same name.
-  const handle = (channel, fn) =>
-    ipcMain.handle(channel, (e, ...args) => {
+  const handle = (channel, fn) => {
+    const run = (e, ...args) => {
       const ctx = ctxOf(e);
+      if (ctx && ctx.web) lastWebCtx = ctx;
       if (ctx && ctx.remote) {
         if (REMOTE[channel]) return REMOTE[channel](ctx, ...args);
         if (channel in LOCAL_ONLY) {
@@ -1382,7 +1464,10 @@ function registerIpc() {
         }
       }
       return fn(ctx, ...args);
-    });
+    };
+    ipcHandlers.set(channel, run);
+    ipcMain.handle(channel, run);
+  };
   const notOverSsh = (what) => new Error(`${what} isn't available in SSH folders yet.`);
   const LOCAL_ONLY = {
     'file:reveal': null,
@@ -1473,7 +1558,7 @@ function registerIpc() {
     'git:sync': (ctx, action) => remoteGit.sync(ctx, action),
     'git:discard': (ctx, rel, wasUntracked) => remoteGit.discard(ctx, rel, wasUntracked),
   };
-  handle('settings:get', (ctx) => settings);
+  handle('settings:get', (ctx) => ({ ...settings, claudeBrowser: claudeBrowser(settings) }));
   handle('settings:set', (ctx, patch) => {
     if (patch.workspaces) {
       // Each window saves its own folder's tabs: merge, so windows don't overwrite each other.
@@ -1481,14 +1566,17 @@ function registerIpc() {
       patch = { ...patch, workspaces: Object.fromEntries(all.sort((x, y) => (y[1].savedAt || 0) - (x[1].savedAt || 0)).slice(0, 30)) };
     }
     settings = { ...settings, ...patch };
+    // The page saves the whole list of scheduled tasks: keep the server's record of their runs.
+    if (patch.schedules && scheduler) scheduler.merge();
     if ('agentCredit' in patch) syncAttribution();
     saveSettings();
     if (patch.theme) nativeTheme.themeSource = patch.theme;
     if (patch.keybindings) buildMenu(); // shortcuts changed in Settings → Keyboard
     // Other windows keep their copy current. A window's own tabs and chats are only its business,
     // and they're most of the settings, so saving them doesn't send everything to every window.
-    if (Object.keys(patch).some((k) => k !== 'workspaces')) broadcast('settings-changed', settings, ctx);
-    return settings;
+    const shown = { ...settings, claudeBrowser: claudeBrowser(settings) };
+    if (Object.keys(patch).some((k) => k !== 'workspaces')) broadcast('settings-changed', shown, ctx);
+    return shown;
   });
   handle('cli:status', (ctx, account) => cli.cliStatus(settings.claudePath, accounts.envFor(accounts.exists(settings, account) ? account : folderAccount(ctx))));
 
@@ -1804,7 +1892,32 @@ function registerIpc() {
     ctx.openQueue = [];
     return { folder, files };
   });
-  handle('window:new', (ctx, dir) => newWindow(dir));
+  handle('window:new', (ctx, dir) => (ctx.web ? sendTo(ctx, 'web-new-window', { dir: dir || null }) : newWindow(dir)));
+  // The chats running in this window, for a screen that opens it after they started (Switchdesk in
+  // a browser: a reload, or another device). Each with the approvals it's waiting on.
+  handle('chats:live', (ctx) =>
+    [...chats]
+      .filter(([, c]) => c.ctx === ctx && c.session && c.session.alive && !c.closing)
+      .map(([key, c]) => ({
+        chatId: key.slice(String(ctx.id).length + 1),
+        sessionId: c.session.sessionId || null,
+        agent: c.agent,
+        account: c.account,
+        mode: c.mode,
+        cwd: c.cwd !== ctx.workspace ? c.cwd : null,
+        busy: !!c.turn,
+        asks: c.asks ? [...c.asks.values()].filter((a) => c.approvals.has(a.reqId)) : [],
+      }))
+  );
+  // Switchdesk in a browser: the page's answers to what only it can do (pickers), and new folders.
+  handle('web:answer', (ctx, id, value) => {
+    const resolve = pageAsks.get(id);
+    if (resolve) pageAsks.delete(id), resolve(value);
+  });
+  handle('web:mkdir', async (ctx, dir) => {
+    await fsp.mkdir(path.resolve(String(dir)), { recursive: true });
+    return true;
+  });
   handle('files:list', (ctx) => listFiles(ctx));
   handle('files:search', async (ctx, query, opts) => (ctx.workspace ? search.search((rel) => resolveInWorkspace(ctx, rel), await listFiles(ctx), query, { ...opts, group: ctx.id }) : { results: [] }));
   // Notebooks: one kernel per open notebook (jupyter.js).
@@ -2053,6 +2166,7 @@ function registerIpc() {
   handle('chat:interrupt', (ctx, chatId) => chatInterrupt(ctx, chatId));
   handle('chat:steer', (ctx, chatId, opts) => chatSteer(ctx, chatId, opts));
   handle('chat:close', (ctx, chatId) => closeChat(chatKey(ctx, chatId)));
+  handle('schedule:run', (ctx, id) => (scheduler ? scheduler.runNow(id) : { error: 'Scheduled tasks run in this window here, not on a server.' }));
   handle('chat:set-mode', (ctx, chatId, mode) => {
     const chat = chats.get(chatKey(ctx, chatId));
     if (!chat) return;
@@ -2065,6 +2179,28 @@ function registerIpc() {
     if (done) done(result);
   });
   handle('phone:status', () => phoneStatus());
+  // Servers: Switchdesk Hosts whose chats show beside this computer's (servers.js).
+  handle('servers:list', () => servers.publicList(settings.servers));
+  handle('servers:add', async (ctx, form) => {
+    const r = await servers.add(settings.servers, form || {});
+    if (r.error) return r;
+    settings.servers = r.list;
+    saveSettings();
+    return { server: servers.publicList([r.server])[0] };
+  });
+  handle('servers:remove', (ctx, id) => {
+    settings.servers = (settings.servers || []).filter((s) => s.id !== id);
+    saveSettings();
+    return servers.publicList(settings.servers);
+  });
+  handle('servers:state', () => servers.stateOf(settings.servers));
+  const SERVER_CALLS = new Set(['/api/new', '/api/send', '/api/answer', '/api/stop', '/api/read', '/api/close', '/api/project', '/api/pair-code']);
+  handle('servers:call', (ctx, id, apiPath, body) => {
+    const s = (settings.servers || []).find((x) => x.id === id);
+    if (!s) return { error: 'That server was removed.' };
+    if (!SERVER_CALLS.has(apiPath)) return { error: 'Not something a server does.' };
+    return servers.call(s, apiPath, body || {});
+  });
   handle('handoff:status', () => ({ claude: handoff.addedTo('claude'), cursor: handoff.addedTo('cursor'), spec: handoffSpec() }));
   handle('handoff:add', (ctx, appName) => handoff.addTo(appName === 'cursor' ? 'cursor' : 'claude', handoffSpec()));
   handle('phone:set', async (ctx, on) => {
@@ -2458,6 +2594,7 @@ function registerIpc() {
   handle('commands:list', (ctx) => listCommands(roots(ctx).map((r) => r.dir)));
   // Documents attached to a chat from outside the workspace: Word, PDF, Excel, PowerPoint, text.
   handle('attach:pick', async (ctx) => {
+    if (ctx.web) return (await askPage(ctx, 'files', { multiple: true })) || [];
     const r = await dialog.showOpenDialog(ctx.win, {
       title: 'Attach files to the chat',
       properties: ['openFile', 'multiSelections'],
@@ -2502,11 +2639,11 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 // A new window. start is the folder it opens with; null opens an empty window.
-function createWindow(start) {
-  const saved = savedBounds(start);
+function createWindow(start, webWin) {
+  const saved = webWin ? null : savedBounds(start);
   const focused = saved ? null : BrowserWindow.getFocusedWindow();
   const at = saved || (focused && !focused.isMaximized() ? focused.getBounds() : null);
-  const win = new BrowserWindow({
+  const win = webWin || new BrowserWindow({
     width: 1440,
     height: 900,
     ...(at ? { x: at.x + (saved ? 0 : 28), y: at.y + (saved ? 0 : 28), width: at.width, height: at.height } : {}),
@@ -2528,7 +2665,7 @@ function createWindow(start) {
     },
   });
   if (saved && saved.maximized) win.maximize();
-  const ctx = { id: win.webContents.id, win, workspace: null, extra: [], watchers: [], start: start || null };
+  const ctx = { id: win.webContents.id, win, workspace: null, extra: [], watchers: [], start: start || null, web: !!webWin };
   contexts.set(ctx.id, ctx);
   let boundsTimer = null;
   const boundsChanged = () => {
@@ -2649,7 +2786,19 @@ function newWindow(dir) {
   createWindow(dir || null);
 }
 
+// Switchdesk in a browser: something only the page can do, such as picking files on its device.
+const pageAsks = new Map(); // id -> resolve
+function askPage(ctx, kind, opts) {
+  const id = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => pageAsks.delete(id) && resolve(null), 10 * 60e3);
+    pageAsks.set(id, (v) => (clearTimeout(timer), resolve(v)));
+    sendTo(ctx, 'web-ask', { id, kind, ...opts });
+  });
+}
+
 async function pickDir(ctx, title) {
+  if (ctx && ctx.web) return (await askPage(ctx, 'dir', { title })) || null;
   const r = await dialog.showOpenDialog(ctx && ctx.win ? ctx.win : undefined, { title, properties: ['openDirectory', 'createDirectory'] });
   return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
 }
@@ -2844,6 +2993,15 @@ app.whenReady().then(() => {
   buildMenu();
   handoff.start(app.getPath('userData'), handoffAsk).catch(() => {});
   if (settings.phone && settings.phone.on) startPhone().catch((e) => (phoneError = `Couldn't start it: ${e.message}`));
+  // The page runs scheduled tasks itself, except on a server, where startServing does.
+  if (!SERVE && settings.schedulesOnServer) {
+    delete settings.schedulesOnServer;
+    saveSettings();
+  }
+  if (SERVE) return startServing().catch((e) => {
+    console.error(`Switchdesk couldn't start serving: ${e.message}`);
+    app.exit(1);
+  });
   updater.start((status) => {
     lastUpdate = status;
     broadcast('update-status', status);
@@ -2859,9 +3017,174 @@ app.whenReady().then(() => {
   });
 });
 
+// ---------- Switchdesk on a server (--serve) ----------
+//
+// No windows here: browsers sign in and get the app's own screen (web.js). The address, the token
+// and where to listen come from the environment; see host/README.md.
+const webWindows = new Map(); // the tab's window key -> ctx
+async function startServing() {
+  const env = process.env;
+  const dataDir = app.getPath('userData');
+  const tokenFile = path.join(dataDir, 'web-token');
+  let token = env.SWITCHDESK_WEB_TOKEN || '';
+  if (!token) {
+    try {
+      token = fs.readFileSync(tokenFile, 'utf8').trim();
+    } catch {
+      token = crypto.randomBytes(24).toString('base64url');
+      fs.writeFileSync(tokenFile, token + '\n', { mode: 0o600 });
+    }
+  }
+  const publicUrl = (env.SWITCHDESK_PUBLIC_URL || '').replace(/\/+$/, '');
+  // A server is a box made for this: until Settings → Permissions says otherwise, agents don't stop
+  // to ask (the always-ask list still asks), and a few commands that reach other machines are never run.
+  if (!settings.permissions) {
+    settings.permissions = { skipAll: true, deny: ['ssh', 'scp', 'docker', 'kubectl'] };
+    if (!settings.view) settings.view = 'desk';
+    saveSettings();
+  }
+  // Links and pickers go to the screen that asked; with none open there's nowhere to show them.
+  shell.openExternal = async (url) => {
+    const ctx = lastWebCtx && lastWebCtx.win && !lastWebCtx.win.isDestroyed() ? lastWebCtx : [...webWindows.values()].find((c) => c.win.clients.size);
+    if (ctx) sendTo(ctx, 'web-open', { url: String(url) });
+  };
+  shell.openPath = async () => "Files open on the server, not on this device. Use the file's tab in Switchdesk instead.";
+  shell.showItemInFolder = () => {};
+  const attach = async (key, start) => {
+    key = String(key || '').slice(0, 80) || crypto.randomUUID();
+    let ctx = webWindows.get(key);
+    if (ctx && ctx.win && !ctx.win.isDestroyed()) {
+      if (start && !ctx.workspace) ctx.start = start;
+      return ctx;
+    }
+    // A tab from before a restart gets its folder back.
+    const was = (settings.webWindows || {})[key];
+    const dir = start || was || null;
+    ctx = createWindow(dir && (remote.parseUrl(dir) || fs.existsSync(dir)) ? dir : null, new WebWindow());
+    ctx.webKey = key;
+    webWindows.set(key, ctx);
+    ctx.win.once('closed', () => webWindows.get(key) === ctx && webWindows.delete(key));
+    return ctx;
+  };
+  // A window nobody has looked at for a day, with nothing running in it, is closed.
+  setInterval(() => {
+    for (const ctx of webWindows.values()) {
+      const busy = [...chats.values()].some((c) => c.ctx === ctx && c.session && c.session.alive && c.turn);
+      if (!ctx.win.clients.size && !busy && Date.now() - ctx.win.lastSeen > 24 * 3600e3) ctx.win.destroy();
+    }
+  }, 10 * 60e3).unref();
+  const server = await web.createWebServer({
+    appRoot: APP_ROOT,
+    token,
+    port: Number(env.SWITCHDESK_WEB_PORT) || 7421,
+    host: env.SWITCHDESK_WEB_BIND || '0.0.0.0',
+    secureCookie: /^https:/.test(publicUrl),
+    hooks: {
+      handlers: ipcHandlers,
+      attach,
+      home: os.homedir(),
+      projectsDir: env.SWITCHDESK_PROJECTS || path.join(os.homedir(), 'projects'),
+      claudeHome: path.join(os.homedir(), '.claude'),
+      // A project moved here from another computer shows in Recent and the project switcher.
+      imported: (dir) => {
+        settings.projects = [...(settings.projects || []).filter((f) => f !== dir), dir].slice(-100);
+        settings.recentFolders = [dir, ...(settings.recentFolders || []).filter((f) => f !== dir)].slice(0, 10);
+        saveSettings();
+      },
+      uploadsDir: path.join(dataDir, 'uploads'),
+      modelsDir: () => codebase.modelsDir(),
+      windows: () =>
+        [...webWindows.entries()].map(([key, c]) => ({
+          id: key,
+          folder: c.workspace ? folderKey(c) : null,
+          title: c.win.getTitle(),
+          screens: c.win.clients.size,
+          chats: [...chats.values()].filter((x) => x.ctx === c && x.session && x.session.alive).length,
+        })),
+    },
+    log: (m) => console.log(m),
+  });
+  startSchedules();
+  const where = publicUrl || `http://localhost:${server.port}`;
+  console.log(`Switchdesk is serving on port ${server.port}. Sign in at ${where}/?t=${token}`);
+  console.log(`Or open ${where} and type ${server.pairCode().code} (good for 10 minutes).`);
+  windowsUp = true;
+}
+
+// ---------- scheduled tasks on a server ----------
+//
+// In a browser tab the page's own timer only runs while the tab is open, so on a server the main
+// process runs them (server-schedules.js). Each run is a chat in a window of its folder: the one a
+// screen has open, or one of its own that nobody is looking at. Nobody is there to answer, so
+// whatever would ask is told no, and the chat closes when its turn ends. It's then under Chats.
+let scheduler = null;
+const scheduledRuns = new Map(); // chat key -> { settle }
+const UNATTENDED_NO = "This is a scheduled task running on its own, and there's nobody to ask. Carry on without it, and say in your summary that it needs a person.";
+
+function startSchedules() {
+  settings.schedulesOnServer = true;
+  saveSettings();
+  scheduler = createScheduler({ getSettings: () => settings, saveSettings, startRun: startScheduledRun, log: (m) => console.log(m) });
+  scheduler.start();
+}
+
+async function startScheduledRun(s) {
+  const dir = path.resolve(s.folder);
+  let ctx = windowWith(dir);
+  if (!ctx) {
+    const key = `schedule-${crypto.createHash('sha1').update(dir).digest('hex').slice(0, 12)}`;
+    ctx = createWindow(null, new WebWindow());
+    ctx.webKey = key;
+    webWindows.set(key, ctx);
+    ctx.win.once('closed', () => webWindows.get(key) === ctx && webWindows.delete(key));
+    await openFolder(ctx, dir);
+  }
+  let cwd;
+  if (s.copy) {
+    try {
+      cwd = (await worktrees.create(ctx.workspace, `scheduled ${s.title}`.slice(0, 40))).path;
+    } catch {
+      cwd = undefined; // not a git repo after all: it works in the folder
+    }
+  }
+  // A task can bring Claude Code settings of its own, from a file on the server: its own
+  // permissions or hooks, say, so that a run that reads people's messages is held to tighter rules.
+  let extraSettings;
+  if (s.settingsFile) {
+    try {
+      extraSettings = JSON.parse(fs.readFileSync(s.settingsFile, 'utf8'));
+    } catch (e) {
+      throw new Error(`Couldn't read its settings file ${s.settingsFile}: ${e.message}`);
+    }
+  }
+  const chatId = `scheduled-${crypto.randomUUID()}`;
+  const key = chatKey(ctx, chatId);
+  let settle;
+  const done = new Promise((resolve) => (settle = resolve));
+  scheduledRuns.set(key, { settle });
+  const intro = `This is a scheduled task (${scheduleTime.describeSchedule(s).toLowerCase()}), running on its own with nobody watching. Do it, then finish with a short summary of what you did and anything that needs a person.\n\n`;
+  try {
+    await chatSend(ctx, chatId, { content: [{ type: 'text', text: intro + s.prompt }], mode: s.mode || 'agent', cwd, agent: s.agent || 'claude', agentAccount: s.agentAccount, extraSettings });
+  } catch (e) {
+    scheduledRuns.delete(key);
+    throw e;
+  }
+  return { done, stop: () => (endScheduledRun(key, false, chats.get(key)), closeChat(key)) };
+}
+
+function endScheduledRun(key, ok, chat) {
+  const run = scheduledRuns.get(key);
+  if (!run) return;
+  scheduledRuns.delete(key);
+  run.settle({ ok, sessionId: chat && chat.session && chat.session.sessionId });
+  // Its process isn't needed any more: the conversation is kept, under Chats.
+  setTimeout(() => chats.has(key) && closeChat(key), 2000).unref();
+}
+
 // Quitting keeps the list of open windows; closing windows one by one doesn't.
 app.on('before-quit', () => {
   handoff.stop();
+  browserMcp.stop();
   for (const ix of codeIndexes) ix.saveNow().catch(() => {});
   if (langServers) langServers.stopAll();
   if (autocomplete.copilot.lsp) autocomplete.copilot.lsp.kill();

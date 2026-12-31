@@ -31,6 +31,7 @@ async function init() {
   wireAgents();
   wireChatScroll();
   wirePhone();
+  wireServers();
   wireDeskView();
   $('#status-limit').addEventListener('click', () => openSettings('usage'));
   $('#status-perms').addEventListener('click', () => openSettings('permissions'));
@@ -69,6 +70,7 @@ async function init() {
   // This window's folder: the one it had (after a reload), the one it opened with, or none.
   const start = await desk.startFolder();
   if (start) await setFolder(start);
+  await reattachLiveChats();
   // Files opened from outside (Open with, a double click), now and whenever more come.
   await openFilesFromOutside();
   desk.onOpenFiles(openFilesFromOutside);
