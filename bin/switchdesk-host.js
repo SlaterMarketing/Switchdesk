@@ -71,7 +71,7 @@ async function main() {
     settings: settings(),
     notify: (n) => notify(n).catch((e) => log(`Notification failed: ${e.message}`)),
   });
-  const server = await createPhoneServer({ ask: (what, args) => host.ask(what, args), token: token(), port: Number(env.SWITCHDESK_HOST_PORT) || 7420, host: env.SWITCHDESK_HOST_BIND || '0.0.0.0', secureCookie: publicUrl.startsWith('https:') });
+  const server = await createPhoneServer({ ask: (what, args) => host.ask(what, args), token: token(), port: Number(env.SWITCHDESK_HOST_PORT) || 7420, host: env.SWITCHDESK_HOST_BIND || '0.0.0.0', secureCookie: publicUrl.startsWith('https:'), attachments: false });
   log(`Switchdesk Host is running on port ${server.port}, with Claude Code at ${claudeBin}.`);
   log(`Chats are kept in ${dataDir}. ${host.chats.size} chat(s) loaded.`);
   log(`To sign in on your phone, open ${publicUrl || `http://<this server>:${server.port}`} and type ${server.pairCode().code} (good for 10 minutes).`);

@@ -15,7 +15,8 @@ const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg
 
 // ---------- a minimal zip reader (Office and OpenDocument files are zips of XML)
 
-function readZip(buf) {
+function readZip(buf, maxExpandedBytes = Infinity) {
+  let expanded = 0;
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
@@ -45,9 +46,12 @@ function readZip(buf) {
       if (!e) return null;
       const start = e.local + 30 + buf.readUInt16LE(e.local + 26) + buf.readUInt16LE(e.local + 28);
       const data = buf.slice(start, start + e.size);
-      if (e.method === 0) return data.toString('utf8');
-      if (e.method === 8) return zlib.inflateRawSync(data).toString('utf8');
-      return null;
+      if (e.method !== 0 && e.method !== 8) return null;
+      const remaining = maxExpandedBytes - expanded;
+      if (remaining <= 0 || (e.method === 0 && data.length > remaining)) throw new Error('Expanded document is too large.');
+      const plain = e.method === 0 ? data : zlib.inflateRawSync(data, Number.isFinite(remaining) ? { maxOutputLength: remaining } : undefined);
+      expanded += plain.length;
+      return plain.toString('utf8');
     },
   };
 }
@@ -239,7 +243,7 @@ function looksBinary(buf) {
 // Returns { kind: 'image', name, mediaType, data }, { kind: 'doc', name, file, text, truncated, note },
 // or, for anything it can't turn into text, { kind: 'file', name, file, size }: the agent gets the path
 // and opens the file with its own tools.
-async function extract(file) {
+async function extract(file, { maxExpandedBytes = Infinity } = {}) {
   const name = path.basename(file);
   const ext = path.extname(file).toLowerCase();
   const stat = fs.statSync(file);
@@ -253,10 +257,10 @@ async function extract(file) {
   const buf = fs.readFileSync(file);
   let text;
   let note = '';
-  if (ext === '.docx' || ext === '.docm' || ext === '.dotx') text = docxText(readZip(buf));
-  else if (ext === '.pptx' || ext === '.ppsx') text = pptxText(readZip(buf));
-  else if (ext === '.xlsx' || ext === '.xlsm') text = xlsxText(readZip(buf));
-  else if (['.odt', '.ods', '.odp'].includes(ext)) text = odfText(readZip(buf));
+  if (ext === '.docx' || ext === '.docm' || ext === '.dotx') text = docxText(readZip(buf, maxExpandedBytes));
+  else if (ext === '.pptx' || ext === '.ppsx') text = pptxText(readZip(buf, maxExpandedBytes));
+  else if (ext === '.xlsx' || ext === '.xlsm') text = xlsxText(readZip(buf, maxExpandedBytes));
+  else if (['.odt', '.ods', '.odp'].includes(ext)) text = odfText(readZip(buf, maxExpandedBytes));
   else if (ext === '.pdf') {
     const r = await pdfText(buf);
     text = r.text;

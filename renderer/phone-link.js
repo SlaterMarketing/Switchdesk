@@ -142,10 +142,28 @@ function phoneApplyTarget(chat, choice) {
   return true;
 }
 
+function phoneMessage(args) {
+  const attachments = args.attachments || [];
+  const text = String(args.text || '').trim();
+  if (!attachments.length) return text ? { text, display: null, images: undefined } : { error: 'Type a message first.' };
+  if (state.folder?.remote) return { error: 'Phone attachments are not available in SSH workspaces.' };
+  const images = [], contexts = [], labels = [];
+  for (const r of attachments) {
+    labels.push('📎 ' + r.name);
+    if (r.kind === 'image') images.push({ mediaType: r.mediaType, data: r.data });
+    else if (r.kind === 'doc') contexts.push(`The attached document "${r.name}" (${r.file}${r.truncated ? ', cut short because it is long' : ''}):\n\`\`\`\`\n${r.text}\n\`\`\`\``);
+    else if (r.kind === 'file') contexts.push(`The attached file "${r.name}" is at ${r.file}. Open it with your own tools if you need its contents.`);
+  }
+  const message = text || 'See the attached ' + (attachments.length === 1 ? 'file.' : 'files.');
+  return { text: [...contexts, message].join('\n\n'), display: [message, ...labels].join('\n'), images };
+}
+
 const phoneMode = (args) => (args.mode === undefined || args.mode === '' ? { mode: null } : MODES.includes(args.mode) ? { mode: args.mode } : { error: 'That mode is not available.' });
 
 async function phoneSendToTarget(chat, target, args, mode) {
   if (!phoneCanSwitch(chat) || phoneRouting.has(chat)) return { error: 'Wait for this chat and its queued work to finish before changing accounts.' };
+  const message = phoneMessage(args);
+  if (message.error) return message;
   phoneRouting.add(chat);
   try {
     const folder = state.folder;
@@ -157,7 +175,7 @@ async function phoneSendToTarget(chat, target, args, mode) {
     if (turnConfig?.error) return turnConfig;
     if (!phoneApplyTarget(chat, choice)) return { error: 'This chat is still working.' };
     // send starts a turn synchronously in the ordinary modes; do not await the whole turn.
-    send(args.text, mode, null, chat, { steer: true, turnConfig });
+    send(message.text, mode, message.display, chat, { steer: true, turnConfig, imagesOverride: message.images });
     return { ok: true };
   } finally {
     phoneRouting.delete(chat);
@@ -170,7 +188,8 @@ async function phoneRequest({ what, args }) {
     return { folder: state.folder ? state.folder.name : '', mode: MODES.includes(state.mode) ? state.mode : 'agent', targets, defaultTarget: phoneDefaultTarget(), chats: chats.filter((c) => !isPristine(c) || c.busy).map((c) => ({ ...phoneChat(c), account: phoneAccountLabel(c), target: phoneCurrentTarget(c), auto: !!c.auto, canSwitch: phoneCanSwitch(c), targets })) };
   }
   if (what === 'new') {
-    if (!args.text.trim()) return { error: 'Type a message first.' };
+    const message = phoneMessage(args);
+    if (message.error) return message;
     const chosenMode = phoneMode(args);
     if (chosenMode.error) return chosenMode;
     const folder = state.folder;
@@ -184,7 +203,7 @@ async function phoneRequest({ what, args }) {
     if (turnConfig?.error) return turnConfig;
     const chat = createChat();
     if (choice && !phoneApplyTarget(chat, choice)) return { error: 'Could not select that account.' };
-    send(args.text, chosenMode.mode, null, chat, { turnConfig });
+    send(message.text, chosenMode.mode, message.display, chat, { turnConfig, imagesOverride: message.images });
     return { chat: chat.id };
   }
   if (what === 'start') return startHandedOver(args);
@@ -204,7 +223,6 @@ async function phoneRequest({ what, args }) {
     return { ok: true, stopped: !!chat.busy };
   }
   if (what === 'send') {
-    if (!args.text.trim()) return { error: 'Type a message first.' };
     const chosenMode = phoneMode(args);
     if (chosenMode.error) return chosenMode;
     if (args.target) return phoneSendToTarget(chat, args.target, args, chosenMode.mode);
@@ -212,10 +230,12 @@ async function phoneRequest({ what, args }) {
       if (chat.auto || args.configTarget !== phoneCurrentTarget(chat)) return { error: 'Choose an explicit account or refresh the chat before changing model or effort.' };
       return phoneSendToTarget(chat, args.configTarget, args, chosenMode.mode);
     }
+    const message = phoneMessage(args);
+    if (message.error) return message;
     if (phoneRouting.has(chat)) return { error: 'An account change is in progress. Try again in a moment.' };
     // The chat box's model and effort are the active chat's, so it's the one that sends.
     if (chat !== activeChat()) switchChat(chat.id);
-    send(args.text, chosenMode.mode, null, chat, { steer: true }); // in Desk, steers it if it's working
+    send(message.text, chosenMode.mode, message.display, chat, { steer: true, imagesOverride: message.images }); // in Desk, steers it if it's working
     return { ok: true };
   }
   if (what === 'answer') {

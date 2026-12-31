@@ -238,6 +238,8 @@ const serverOf = (id) => {
 async function phoneAsk(what, args = {}) {
   const remote = serverOf(what === 'new' ? args.workspace : args.chat);
   if (remote) {
+    // A server's chats don't take attachments (the extracted files and their paths are on this computer).
+    if (args.attachments?.length) return { error: "Attachments can't be sent to chats on a server yet." };
     if (what === 'new') {
       const r = await servers.call(remote.s, '/api/new', { ...args, workspace: remote.rest });
       return r.chat ? { chat: `s:${remote.s.id}:${r.chat}` } : r;
@@ -265,7 +267,7 @@ async function phoneAsk(what, args = {}) {
   if (!wins.length) return { error: 'No Switchdesk window is open on your computer.' };
   if (what === 'new') {
     const requested = wins.find((c) => String(c.id) === String(args.workspace));
-    if ((args.target || args.configTarget) && !requested) return { error: 'That workspace was closed. Refresh and try again.' };
+    if (!requested && (args.target || args.configTarget || (args.attachments?.length && args.workspace))) return { error: 'That workspace was closed. Refresh and try again.' };
     const focused = requested || ctxOfWindow(BrowserWindow.getFocusedWindow()) || wins[0];
     const r = await askWindow(focused, 'new', args);
     return r.chat ? { chat: `${focused.id}:${r.chat}` } : r;
