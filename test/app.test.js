@@ -231,6 +231,32 @@ appTest('agents can drive the Preview', async ({ w }) => {
   }
 });
 
+appTest('the Preview tools keep working after the page closes itself', async ({ w, app }) => {
+  const http = require('http');
+  const page = '<title>Inbox</title><button id="bye" onclick="window.close()">Sign out</button> <span id="n">ok</span>';
+  const server = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(page));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    const tool = (name, args = {}) => w.evaluate(([n, a]) => runPreviewTool(n, a), [name, args]);
+    const guests = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((x) => x.getType() === 'webview').map((x) => x.id));
+    assert.match((await tool('preview_open', { url })).text, /Inbox/);
+    const first = await guests();
+    // window.close() in the page destroys the webview's page. The tools used to keep calling it
+    // ("Invalid guestInstanceId") until Switchdesk was restarted.
+    assert.match((await tool('preview_click', { text: 'Sign out' })).text, /closed itself/);
+    assert.match((await tool('preview_page')).text, /Sign out/);
+    assert.notDeepEqual(await guests(), first, 'a new page in the Preview');
+    // Gone with no warning (destroyed from outside), then the tab closed and opened again.
+    await app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((x) => x.getType() === 'webview').forEach((x) => x.close()));
+    await w.evaluate(() => (closeTab('preview'), openPreview()));
+    assert.equal((await tool('preview_eval', { expression: 'n.textContent' })).text, '"ok"');
+    assert.equal(await w.$$eval('#preview-frame webview', (v) => v.length), 1, 'only one webview in the pane');
+  } finally {
+    server.close();
+  }
+});
+
 appTest('a scheduled task runs on its own in a copy of the folder', async ({ w, p, dir }) => {
   // When it's next due.
   const due = await w.evaluate(() => {
@@ -362,10 +388,18 @@ test('the Desk view: just the chat with your chats down the left, files beside i
     assert.equal(await shown('#history-list'), true);
     assert.equal(await shown('.side-tabs'), false);
     assert.match(await w.$eval('#desk-folder', (e) => e.innerText), new RegExp(path.basename(dir)));
+    // Laid out like Claude's app: no status bar, your sign-in and plan limits at the foot of the
+    // sidebar, places to go at its top, and a new chat's box in the middle of the window.
+    assert.equal(await shown('#statusbar'), false);
+    assert.equal(await shown('#desk-account .account-row'), true);
+    assert.equal(await w.evaluate(() => !!document.querySelector('#desk-account #status-limit') && !!document.querySelector('#desk-account #status-update')), true);
+    assert.equal(await shown('#desk-nav'), true);
     await chatWith(w, 'cursor');
     assert.equal(await shown('.desk-starters'), true);
+    assert.equal(await w.evaluate(() => $('#chat').classList.contains('pristine')), true);
     await sendMessage(w, 'hello from desk');
     await idle(w);
+    assert.equal(await w.evaluate(() => $('#chat').classList.contains('pristine')), false);
     assert.match(await w.$eval('#chat', (e) => e.innerText), /got: hello from desk/);
     // What the agent writes is listed beside the chat, with a preview.
     await sendMessage(w, 'write the notes');
@@ -377,6 +411,8 @@ test('the Desk view: just the chat with your chats down the left, files beside i
     await w.evaluate(() => openFile('cart.js'));
     await w.waitForFunction(() => document.querySelector('#workbench').classList.contains('peek'));
     assert.equal(await shown('#editor-area'), true);
+    // The chat stays in the middle, and the file opens in a panel on its right.
+    assert.equal(await w.evaluate(() => $('#chat').getBoundingClientRect().right <= $('#editor-area').getBoundingClientRect().left + 1), true);
     await w.evaluate(() => closeTab(state.activeTab));
     assert.equal(await shown('#editor-area'), false);
     // The view is remembered.
@@ -386,7 +422,287 @@ test('the Desk view: just the chat with your chats down the left, files beside i
     await w.click('#view-switch [data-view=code]');
     assert.equal(await shown('#editor-area'), true);
     assert.equal(await shown('.side-tabs'), true);
+    assert.equal(await shown('#statusbar'), true);
+    assert.equal(await w.evaluate(() => !!document.querySelector('#statusbar #status-limit')), true);
+    assert.equal(await w.evaluate(() => $('#chat').getBoundingClientRect().left >= $('#editor-area').getBoundingClientRect().right - 1), true);
     assert.equal(await w.evaluate(() => state.settings.view), 'code');
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+test('Desk: a message sent while Claude works steers it (Code still queues), and one can go to a chat of its own', { timeout: 120000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const demo = path.join(p.agentDir, 'demo.json');
+  fs.writeFileSync(
+    demo,
+    JSON.stringify([
+      { match: 'tidy the cart', steps: [{ say: 'Looking at the cart.' }, { wait: 1500 }, { read: 'cart.js' }, { say: 'Tidied.' }] },
+      { match: 'quick answer', steps: [{ say: 'Quick.' }, { wait: 1200 }] },
+      { match: 'count the files', steps: [{ say: 'Counting.' }] },
+    ])
+  );
+  const { app, w, errors } = await launch(p, dir, { FAKE_AGENT_DEMO: demo });
+  const pane = '.messages-pane:not(.hidden)';
+  const working = () => w.waitForFunction(() => activeChat() && activeChat().busy);
+  const claudeLog = () => fs.readFileSync(path.join(p.agentDir, 'claude.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  try {
+    await w.evaluate(async (bin) => {
+      state.settings = await desk.setSettings({ claudePath: bin });
+      await agentStatus('claude', true);
+      await checkCli();
+    }, path.join(__dirname, 'fake-claude', 'claude'));
+    await w.click('#view-switch [data-view=desk]');
+    await w.waitForFunction(() => document.body.classList.contains('desk'));
+    await chatWith(w, 'claude');
+    // Sent mid-turn: it goes into the running turn, and Claude takes it in at its next step.
+    await sendMessage(w, 'tidy the cart');
+    await w.waitForSelector(`${pane} .msg-text:has-text("Looking at the cart")`);
+    assert.match(await w.$eval('#input', (e) => e.placeholder), /steer/);
+    await sendMessage(w, 'use reduce');
+    await w.waitForSelector(`${pane} .msg-user.steer:has-text("use reduce")`);
+    assert.equal(await w.evaluate(() => activeChat().queue.length), 0);
+    await w.waitForSelector(`${pane} .msg-text:has-text("Taking that in: use reduce")`);
+    await idle(w);
+    assert.equal(await w.$$eval(`${pane} .msg-user.steer.pending`, (els) => els.length), 0);
+    const steered = claudeLog().filter((m) => m.steered).map((m) => m.steered);
+    assert.equal(steered.length, 1);
+    assert.match(steered[0], /start_parallel_chat[\s\S]*use reduce$/);
+    // Too late to be taken in: Claude answers it straight after, by itself.
+    await sendMessage(w, 'quick answer');
+    await w.waitForSelector(`${pane} .msg-text:has-text("Quick.")`);
+    await sendMessage(w, 'and add a test');
+    await w.waitForSelector(`${pane} .msg-text:has-text("Answering after: and add a test")`);
+    await idle(w);
+    assert.equal(await w.$$eval(`${pane} .msg-user.steer.pending`, (els) => els.length), 0);
+    // Alt+Enter (or the button by Send) starts it in a chat of its own instead; you stay here.
+    await sendMessage(w, 'tidy the cart');
+    await working();
+    const first = await w.evaluate(() => activeChat().id);
+    await w.fill('#input', 'count the files');
+    assert.equal(await w.$eval('#spin-btn', (e) => getComputedStyle(e).display !== 'none'), true);
+    await w.press('#input', 'Alt+Enter');
+    await w.waitForSelector(`${pane} .notice.spun-off:has-text("count the files")`);
+    assert.equal(await w.evaluate(() => activeChat().id), first);
+    assert.equal(await w.$eval('#input', (e) => e.value), '');
+    await w.waitForFunction(() => chats.some((c) => c.title === 'count the files' && /Counting/.test(c.el.innerText)));
+    await idle(w);
+    // Claude can do the same with an unrelated ask (its start_parallel_chat tool).
+    const { env } = JSON.parse(fs.readFileSync(path.join(p.agentDir, 'mcp-config.json'), 'utf8')).mcpServers['switchdesk-preview'];
+    assert.ok(env.SWITCHDESK_CHAT);
+    const call = (args) => fetch(env.SWITCHDESK_PREVIEW_URL, { method: 'POST', body: JSON.stringify({ name: 'start_parallel_chat', args, agent: 'claude', chat: env.SWITCHDESK_CHAT }) }).then((r) => r.json());
+    assert.match((await call({ prompt: 'count the files in lib', title: 'Count the lib files' })).text, /^Started "Count the lib files" in its own chat/);
+    await w.waitForFunction(() => chats.some((c) => c.title === 'Count the lib files' && /Counting/.test(c.el.innerText)));
+    assert.equal(await w.evaluate(() => activeChat().id), first);
+    // Code keeps its queue.
+    await w.click('#view-switch [data-view=code]');
+    await sendMessage(w, 'tidy the cart');
+    await working();
+    await sendMessage(w, 'later please');
+    assert.equal(await w.evaluate(() => activeChat().queue.length), 1);
+    assert.equal(await w.$$eval(`${pane} .msg-user.steer:has-text("later please")`, (els) => els.length), 0);
+    await w.evaluate(() => ((activeChat().queue.length = 0), renderQueue()));
+    await idle(w);
+    // With steering off in Settings, Desk queues too.
+    await w.click('#view-switch [data-view=desk]');
+    await w.waitForFunction(() => document.body.classList.contains('desk'));
+    await w.evaluate(() => openSettings('general'));
+    const toggle = w.locator('label.perm-toggle:has-text("Steer Claude with messages") input');
+    assert.equal(await toggle.isChecked(), true);
+    await toggle.uncheck();
+    await w.waitForFunction(() => state.settings.steerMessages === false);
+    await w.keyboard.press('Escape');
+    await sendMessage(w, 'tidy the cart');
+    await working();
+    assert.doesNotMatch(await w.$eval('#input', (e) => e.placeholder), /steer/);
+    await sendMessage(w, 'after you');
+    assert.equal(await w.evaluate(() => activeChat().queue.length), 1);
+    assert.equal(await w.$$eval(`${pane} .msg-user.steer:has-text("after you")`, (els) => els.length), 0);
+    await w.evaluate(() => ((activeChat().queue.length = 0), renderQueue()));
+    await idle(w);
+    await w.evaluate(async () => (state.settings = await desk.setSettings({ steerMessages: true })));
+    assert.equal(claudeLog().filter((m) => m.steered || m.answeredAfter).length, 2);
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+test('Desk, like Claude\'s app: live previews, Copy and Retry, and chats you can search, pin and rename', { timeout: 90000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const demo = path.join(p.agentDir, 'demo.json');
+  const page = '<!doctype html><title>Card</title><h1 id="hi">Hello page</h1><script>document.getElementById("hi").dataset.ran = "yes"</script>';
+  require('fs').writeFileSync(
+    demo,
+    JSON.stringify([
+      { match: 'tell me a fact', steps: [{ say: 'Fact number one.' }] },
+      { match: 'make the page', steps: [{ write: { path: 'site/card.html', content: page } }, { say: 'Made it.\n\n```js\nconsole.log(1)\n```' }] },
+    ])
+  );
+  const { app, w, errors } = await launch(p, dir, { FAKE_AGENT_DEMO: demo });
+  try {
+    await w.click('#view-switch [data-view=desk]');
+    await w.waitForFunction(() => document.body.classList.contains('desk'));
+    await chatWith(w, 'cursor');
+    await sendMessage(w, 'make the page');
+    await idle(w);
+    // The page shows live beside the chat, scripts and all, and flips to its code.
+    await w.waitForSelector('#desk-outputs webview.out-live');
+    const ran = await w.waitForFunction(
+      () => {
+        const v = document.querySelector('#desk-outputs webview.out-live');
+        return v && v.getURL && v.getURL().startsWith('file:') && v.executeJavaScript('document.getElementById("hi") && document.getElementById("hi").dataset.ran').catch(() => null);
+      },
+      null,
+      { timeout: 20000, polling: 300 }
+    );
+    assert.equal(await ran.jsonValue(), 'yes');
+    await w.click('#desk-outputs .seg-btn:has-text("Code")');
+    await w.waitForSelector('#desk-outputs pre.out-text:has-text("Hello page")');
+    // Escape closes the panel, the header button brings it back.
+    await w.click('#messages-host');
+    await w.keyboard.press('Escape');
+    await w.waitForFunction(() => !document.querySelector('#workbench').classList.contains('has-outputs'));
+    await w.click('#btn-desk-outputs');
+    await w.waitForFunction(() => document.querySelector('#workbench').classList.contains('has-outputs'));
+    // Code blocks and replies can be copied.
+    assert.equal(await w.$$eval('.messages-pane:not(.hidden) pre .code-copy', (b) => b.length), 1);
+    await w.click('.messages-pane:not(.hidden) .turn-foot .reply-act:has-text("Copy")');
+    assert.match(await w.evaluate(() => navigator.clipboard.readText()), /Made it\./);
+    // Retry asks the same message again.
+    await sendMessage(w, 'tell me a fact');
+    await idle(w);
+    await w.evaluate(() => (window.oldAsk = [...document.querySelectorAll('.messages-pane:not(.hidden) .msg-user')].pop()));
+    await w.click('.messages-pane:not(.hidden) .turn-foot:last-child .reply-act:has-text("Retry")');
+    await w.waitForFunction(() => !window.oldAsk.isConnected && activeChat().busy === false && activeChat().sessionId && document.querySelectorAll('.messages-pane:not(.hidden) .msg-user').length === 2 && /tell me a fact[\s\S]*Fact number one[\s\S]*Retry$/.test(document.querySelector('.messages-pane:not(.hidden)').innerText.trim()), null, { timeout: 30000 });
+    assert.equal(await w.evaluate(() => [...document.querySelectorAll('.messages-pane:not(.hidden) .msg-user')].pop().innerText.includes('tell me a fact')), true);
+    assert.equal(await w.$eval('.messages-pane:not(.hidden) .msg-user .desk-only', (e) => getComputedStyle(e).display !== 'none'), true);
+    // Chats: renamed, pinned, grouped and found by search.
+    const id = await w.evaluate(() => activeChat().sessionId);
+    assert.ok(id, 'the chat has an id');
+    await w.evaluate(() => renameChat(activeChat().sessionId, 'Page and facts', activeChat()));
+    await w.waitForSelector('#history-list .history-row .t:has-text("Page and facts")');
+    await w.evaluate((sid) => togglePin(sid), id);
+    await w.waitForFunction(() => document.querySelector('#history-list .history-group')?.textContent === 'Pinned');
+    assert.deepEqual(await w.evaluate(() => state.settings.chatPins), [id]);
+    await w.keyboard.press('Control+K');
+    await w.waitForFunction(() => document.activeElement && document.activeElement.id === 'history-filter');
+    await w.keyboard.type('zzz-nothing');
+    await w.waitForSelector('#history-list :text("No chats match")');
+    await w.fill('#history-filter', 'page and');
+    await w.waitForSelector('#history-list .history-row .t:has-text("Page and facts")');
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+test('Desk shows the files an agent made as cards, wherever it saved them, and lists them all under Files', { timeout: 90000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const demo = path.join(p.agentDir, 'demo.json');
+  const clients = path.join(p.home, 'Documents', 'Clients');
+  const notes = path.join(clients, 'Board notes.md');
+  const pdf = path.join(clients, 'Board update - 1 Dec.pdf');
+  require('fs').writeFileSync(
+    demo,
+    JSON.stringify([
+      {
+        match: 'make the board pack',
+        steps: [
+          { write: { path: notes, content: '# Board notes\n\nRevenue is up.\n' } },
+          { make: { path: pdf, content: '%PDF-1.4\n%%EOF\n' } },
+          { write: { path: 'lib/tax.js', content: 'module.exports = (n) => n * 0.2;\n' } },
+          { say: `Made the pack. It's saved at \`${pdf}\`.` },
+        ],
+      },
+    ])
+  );
+  const { app, w, errors } = await launch(p, dir, { FAKE_AGENT_DEMO: demo });
+  try {
+    await app.evaluate(({ shell }) => {
+      global.opened = [];
+      shell.openPath = async (f) => (global.opened.push(f), '');
+      shell.showItemInFolder = (f) => global.opened.push('reveal:' + f);
+    });
+    await w.click('#view-switch [data-view=desk]');
+    await w.waitForFunction(() => document.body.classList.contains('desk'));
+    await chatWith(w, 'cursor');
+    await sendMessage(w, 'make the board pack');
+    await idle(w);
+    // Each file it made for you is a card under the reply: the one it wrote outside the folder and
+    // the PDF it only named. The code it changed stays in the changes card.
+    await w.waitForSelector('.messages-pane:not(.hidden) .made-card');
+    const cards = await w.$$eval('.messages-pane:not(.hidden) .made-card', (els) => els.map((e) => e.innerText));
+    assert.equal(cards.length, 2, `two cards: ${cards}`);
+    assert.ok(cards.some((c) => c.includes('Board update - 1 Dec.pdf') && c.includes('PDF') && /~.Documents.Clients/.test(c)), cards.join('|'));
+    assert.ok(cards.some((c) => c.includes('Board notes.md')));
+    assert.ok(!cards.some((c) => c.includes('tax.js')));
+    // Above the reply's foot, as part of the reply.
+    assert.equal(await w.evaluate(() => document.querySelector('.messages-pane:not(.hidden) .made-cards').nextElementSibling.classList.contains('turn-foot')), true);
+    // Open and Show in folder work on files outside the folder.
+    await w.click('.messages-pane:not(.hidden) .made-card:has-text("Board update") .made-act.open');
+    await w.click('.messages-pane:not(.hidden) .made-card:has-text("Board update") .made-act:not(.open)');
+    for (let i = 0; i < 50 && (await app.evaluate(() => global.opened.length)) < 2; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(await app.evaluate(() => global.opened), [pdf, 'reveal:' + pdf]);
+    // A card shows its file beside the chat; so does the path in the reply.
+    await w.click('.messages-pane:not(.hidden) .made-card:has-text("Board notes")');
+    await w.waitForSelector('#desk-outputs .out-doc h1:has-text("Board notes")');
+    await w.click('.messages-pane:not(.hidden) code.made-link');
+    await w.waitForSelector('#desk-outputs .out-title:has-text("Board update - 1 Dec.pdf")');
+    // Only files an agent made can be shown this way.
+    await assert.rejects(w.evaluate((f) => desk.made.preview(f), path.join(dir, 'cart.js')));
+    // Files: everything made in this project, to find again later.
+    await w.waitForFunction(() => activeChat().sessionId);
+    await w.waitForFunction(() => desk.made.forFolder().then((l) => l.length === 2), null, { timeout: 10000, polling: 300 });
+    await w.click('#nav-files');
+    await w.waitForSelector('.made-lib-row');
+    assert.equal(await w.$$eval('.made-lib-row', (r) => r.length), 2);
+    await w.fill('.modal input.big', 'notes');
+    await w.waitForFunction(() => document.querySelectorAll('.made-lib-row').length === 1);
+    assert.match(await w.$eval('.made-lib-row', (e) => e.innerText), /Board notes\.md/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+test('Desk projects: make one with instructions, see its home, and swap back', { timeout: 90000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const { app, w, errors } = await launch(p, dir);
+  try {
+    await w.click('#view-switch [data-view=desk]');
+    await w.waitForFunction(() => document.body.classList.contains('desk'));
+    await w.click('#desk-folder .project-current');
+    await w.waitForSelector('#project-menu:not(.hidden) .project-item.active');
+    await w.click('#project-menu button:has-text("New project")');
+    await w.fill('.modal input.input', 'Spring launch');
+    await w.fill('.modal textarea.project-instructions', 'Write for small business owners. Keep it short.');
+    await w.click('.modal button:has-text("Create project")');
+    await w.waitForFunction(() => state.folder && state.folder.name === 'Spring launch');
+    const made = path.join(await app.evaluate(({ app }) => app.getPath('documents')), 'Switchdesk Projects', 'Spring launch');
+    assert.equal(await w.evaluate(() => state.folder.root), made);
+    assert.match(fs.readFileSync(path.join(made, 'AGENTS.md'), 'utf8'), /small business owners/);
+    assert.match(fs.readFileSync(path.join(made, 'CLAUDE.md'), 'utf8'), /^@AGENTS\.md/);
+    // A new chat opens on the project's home, with its instructions.
+    await w.waitForSelector('.messages-pane:not(.hidden) .project-home :text("Write for small business owners")');
+    assert.match(await w.$eval('#desk-folder', (e) => e.innerText), /Spring launch/);
+    // Instructions can be changed from the project.
+    await w.click('#desk-folder button:has-text("Instructions")');
+    await w.fill('.modal textarea.project-instructions', 'Friendly and brief.');
+    await w.click('.modal button:has-text("Save")');
+    await w.waitForSelector('.messages-pane:not(.hidden) .project-home :text("Friendly and brief.")');
+    // Both projects are in the menu, and picking the first goes back to it.
+    await w.click('#desk-folder .project-current');
+    const names = await w.$$eval('#project-menu .project-item-name', (e) => e.map((x) => x.textContent));
+    assert.equal(names[0], 'Spring launch');
+    assert.ok(names.includes(path.basename(dir)), names.join(', '));
+    await w.click(`#project-menu .project-item:has-text("${path.basename(dir)}")`);
+    await w.waitForFunction((d) => state.folder && state.folder.root === d, dir);
     assert.deepEqual(errors, []);
   } finally {
     await app.close().catch(() => {});
@@ -839,6 +1155,37 @@ appTest('when an agent hits its limit, the chat carries on in another one', asyn
   assert.match(sent, /hit its usage limit/);
 });
 
+appTest('with no other agent to move to, a chat that hits its limit carries on when the limit resets', async ({ w, p }) => {
+  await chatWith(w, 'cursor');
+  await sendMessage(w, 'remember the word mango');
+  await idle(w);
+  // No other agent is ready, and the limit resets in an hour.
+  await w.evaluate(() => (window.agentStatus = async () => ({ installed: false })));
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  await w.evaluate((at) => appendChat(turnError(limitText(`Usage limit reached|${at}`), activeChat(), `Usage limit reached|${at}`)), at);
+  await w.waitForSelector('.reset-wait');
+  const when = new Date((at + 120) * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  assert.match(await w.$eval('.reset-wait', (e) => e.innerText), new RegExp(`carries on by itself (\\w+ )?at ${when.replace(/\s/g, '\\s')}, when the limit resets`));
+  // The time comes (after the computer slept, say): it carries on by itself.
+  await w.evaluate(() => {
+    for (const x of resetWaits.values()) x.at = Date.now() - 1;
+    checkResetWaits();
+  });
+  await idle(w);
+  assert.match(prompts(p, 'cursor').pop(), /it has reset now/);
+  assert.match(await w.$eval('.reset-wait', (e) => e.innerText), /The limit has reset, so it carried on/);
+  // Sending something yourself cancels a wait; and it can be switched off.
+  await w.evaluate(() => appendChat(turnError('Usage limit reached', activeChat())));
+  await w.waitForSelector('.reset-wait:has-text("Cancel")');
+  await sendMessage(w, 'never mind');
+  await idle(w);
+  assert.equal(await w.evaluate(() => resetWaits.size), 0);
+  await w.evaluate(async () => (state.settings = await desk.setSettings({ carryOnAtReset: false })));
+  await w.evaluate(() => appendChat(turnError('Usage limit reached', activeChat())));
+  await w.waitForSelector('.limit-options button:has-text("wait and carry on")');
+  assert.equal(await w.evaluate(() => resetWaits.size), 0);
+});
+
 test('the mic button starts the computer’s dictation in the chat box', { timeout: 120000 }, async () => {
   const p = profile();
   const log = path.join(p.userData, 'dictate.log');
@@ -935,7 +1282,8 @@ appTest('Auto picks the agent with the most room, and moves on when one runs out
 
 test('your phone signs in with the QR code, answers what an agent waits on, and sends messages', { timeout: 120000 }, async () => {
   const p = profile();
-  const { app, w, errors } = await launch(p, project(), { SWITCHDESK_PHONE_HOST: '127.0.0.1' });
+  const dir = project();
+  const { app, w, errors } = await launch(p, dir, { SWITCHDESK_PHONE_HOST: '127.0.0.1' });
   try {
     await w.evaluate(() => openSettings('phone'));
     await w.click('.settings-body label:has-text("Let my phone check in") input');
@@ -946,6 +1294,22 @@ test('your phone signs in with the QR code, answers what an agent waits on, and 
     assert.equal((await fetch(base + '/')).status, 403);
     assert.equal((await fetch(base + '/api/state')).status, 403);
     assert.equal((await fetch(base + '/?t=wrong', { redirect: 'manual' })).status, 403);
+    // It goes on the home screen with Switchdesk's name and icon.
+    const manifest = await (await fetch(base + '/manifest.webmanifest')).json();
+    assert.equal(manifest.name, 'Switchdesk');
+    assert.equal(manifest.display, 'standalone');
+    for (const icon of [...manifest.icons.map((i) => i.src), '/icon-180.png']) assert.equal((await fetch(base + icon)).headers.get('content-type'), 'image/png');
+    assert.match(await (await fetch(base + '/')).text(), /apple-touch-icon/);
+    // Or type the code Settings shows: a wrong one fails, the right one signs in once.
+    await w.waitForSelector('.phone-code', { timeout: 10000 });
+    const code = (await w.$eval('.phone-code', (e) => e.textContent)).replace(/\D/g, '');
+    const pair = (c) => fetch(base + '/pair', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `code=${c}` });
+    assert.match(await (await fetch(base + '/')).text(), /Type the code/);
+    assert.equal((await pair(code === '000000' ? '111111' : '000000')).status, 403);
+    const typed = await pair(code.slice(0, 3) + '+' + code.slice(3));
+    assert.equal(typed.status, 302);
+    assert.equal((await fetch(base + '/api/state', { headers: { cookie: typed.headers.get('set-cookie').split(';')[0] } })).status, 200);
+    assert.equal((await pair(code)).status, 403, 'a code works once');
     // The QR code's link signs the phone in with a cookie.
     const signIn = await fetch(urls[0].url, { redirect: 'manual' });
     assert.equal(signIn.status, 302);
@@ -982,6 +1346,17 @@ test('your phone signs in with the QR code, answers what an agent waits on, and 
     const n = await post('/api/new', { text: 'a new one from the bus' });
     assert.ok(n.chat);
     await until(w, () => chats.length === 2 && /a new one from the bus/.test(activeChat().el.innerText));
+    // Every window is there, chats or not, and a chat can start in any of them.
+    const other = project();
+    const [w2] = await Promise.all([app.waitForEvent('window'), w.evaluate((d) => desk.newWindow(d), other)]);
+    await w2.waitForFunction(() => typeof chats !== 'undefined' && chats.length && state.folder, null, { timeout: 30000 });
+    const spaces = (await get()).workspaces;
+    assert.deepEqual(spaces.map((x) => x.name).sort(), [path.basename(dir), path.basename(other)].sort());
+    const there = spaces.find((x) => x.name === path.basename(other));
+    const started = await post('/api/new', { text: 'over in the other folder', workspace: there.id });
+    assert.ok(started.chat.startsWith(there.id + ':'));
+    await until(w2, () => /over in the other folder/.test(activeChat().el.innerText));
+    assert.ok((await get()).chats.some((c) => c.workspace === there.id && /over in the other folder/.test(c.title)));
     // Turning it off closes the page.
     await w.evaluate(() => desk.phone.set(false));
     await assert.rejects(fetch(base + '/api/state', { headers: { cookie } }));
@@ -989,4 +1364,505 @@ test('your phone signs in with the QR code, answers what an agent waits on, and 
   } finally {
     await app.close().catch(() => {});
   }
+});
+
+test('opening Switchdesk again opens a window in the one that is running', { timeout: 120000 }, async () => {
+  const p = profile();
+  const { app, w, errors } = await launch(p, project());
+  try {
+    const exe = require('electron');
+    const root = path.join(__dirname, '..');
+    const again = require('child_process').spawn(exe, [root, '--no-sandbox'], { env: { ...process.env, HOME: p.home, SWITCHDESK_USER_DATA: p.userData } });
+    const [win, code] = await Promise.all([app.waitForEvent('window', { timeout: 30000 }), new Promise((r) => again.on('exit', r))]);
+    assert.equal(code, 0, 'the second copy hands over and closes');
+    await win.waitForFunction(() => typeof chats !== 'undefined' && chats.length, null, { timeout: 30000 });
+    assert.equal(app.windows().length, 2);
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+test('Open with: a file opens in the window whose folder has it, else in a window for its own folder', { timeout: 120000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const { app, w, errors } = await launch(p, dir);
+  try {
+    const exe = require('electron');
+    const root = path.join(__dirname, '..');
+    const env = { ...process.env, HOME: p.home, SWITCHDESK_USER_DATA: p.userData };
+    const openWith = (args, cwd) =>
+      new Promise((r) => require('child_process').spawn(exe, [root, '--no-sandbox', ...args], { env, cwd }).on('exit', r));
+    // A file in the open folder (given relative to where it's run from): a tab in the same window.
+    assert.equal(await openWith([path.join('lib', 'price.js')], dir), 0, 'the second copy hands over and closes');
+    await until(w, () => activeTab() && activeTab().rel === 'lib/price.js');
+    assert.equal(app.windows().length, 1);
+    // A file somewhere else: a new window with its folder open and the file in a tab.
+    const other = fs.mkdtempSync(path.join(require('os').tmpdir(), 'switchdesk-loose-'));
+    fs.writeFileSync(path.join(other, 'data.json'), '{ "ok": true }\n');
+    const [win] = await Promise.all([app.waitForEvent('window', { timeout: 30000 }), openWith([path.join(other, 'data.json')], root)]);
+    await until(win, (f) => typeof state !== 'undefined' && state.folder && state.folder.root === f && activeTab() && activeTab().rel === 'data.json', fs.realpathSync(other));
+    assert.match(await win.evaluate(() => editor.getValue()), /"ok": true/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+test('a file given when Switchdesk starts opens in its folder', { timeout: 120000 }, async () => {
+  const p = profile();
+  const dir = project({ git: false });
+  const { app, w, errors } = await launch(p, null, {}, [path.join(dir, 'README.md')]);
+  try {
+    await until(w, (f) => state.folder && state.folder.root === f && activeTab() && activeTab().rel === 'README.md', dir);
+    assert.equal(app.windows().length, 1, 'the empty window is used, not a second one');
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+test('a chat started with no folder carries on when you open one', { timeout: 120000 }, async () => {
+  const p = profile();
+  const { app, w, errors } = await launch(p, null);
+  try {
+    await chatWith(w, 'cursor');
+    await sendMessage(w, 'remember the word pineapple');
+    await idle(w);
+    const dir = project();
+    await w.evaluate((f) => desk.openFolder(f).then(setFolder), dir);
+    await w.waitForSelector('.tree-row', { timeout: 30000, state: 'attached' });
+    assert.equal(await w.evaluate(() => chats.length), 1);
+    const text = await w.evaluate(() => activeChat().el.innerText);
+    assert.match(text, /remember the word pineapple/, 'the conversation is still there');
+    assert.match(text, /Carrying on in /);
+    await sendMessage(w, 'what was the word?');
+    await idle(w);
+    const sent = prompts(p, 'cursor').pop();
+    assert.match(sent, /pineapple/, 'the agent gets the conversation so far');
+    assert.match(sent, new RegExp(path.basename(dir)));
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+appTest('an always-ask prompt can stop asking about its rule', async ({ w }) => {
+  await w.evaluate(async () => (state.settings = await desk.setSettings({ permissions: { skipAll: true, ask: ['ls', 'rm -rf'] } })));
+  await chatWith(w, 'cursor', 'plan');
+  await sendMessage(w, 'plan it');
+  await w.waitForSelector('.card.approval:not(.resolved)', { timeout: 30000 });
+  const buttons = await w.$$eval('.card.approval:not(.resolved) button', (b) => b.map((x) => x.textContent));
+  assert.deepEqual(buttons, ['Allow', 'Allow, and stop asking about "ls"', 'Deny']);
+  await w.click('.card.approval button:has-text("stop asking")');
+  await w.waitForSelector('.card.plan', { timeout: 30000 });
+  assert.deepEqual(await w.evaluate(() => state.settings.permissions.ask), ['rm -rf']);
+  assert.deepEqual(await w.evaluate(() => state.settings.permissions.allow || []), [], 'no allow rules were added');
+});
+
+appTest('scrolling up to read stays put while new messages arrive', async ({ w }) => {
+  await chatWith(w, 'cursor');
+  const host = () => w.evaluate(() => { const el = $('#messages-host'); return { top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight, jump: !$('#jump-latest').classList.contains('hidden') }; });
+  await w.evaluate(() => { for (let i = 0; i < 80; i++) appendChat(h('div', { class: 'notice' }, `line ${i}`)); });
+  assert.ok((await host()).gap < 5, 'following along at the end');
+  const box = await (await w.$('#messages-host')).boundingBox();
+  await w.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await w.mouse.wheel(0, -1500);
+  await w.waitForTimeout(300);
+  const reading = await host();
+  assert.ok(reading.gap > 200, 'scrolled up');
+  await w.evaluate(() => appendChat(h('div', { class: 'notice' }, 'something new')));
+  const after = await host();
+  assert.equal(after.top, reading.top, "a new message doesn't pull you down");
+  assert.ok(after.jump, 'a button offers the latest');
+  await w.click('#jump-latest');
+  assert.ok((await host()).gap < 5);
+  // Sending your own message always goes to the end.
+  await w.mouse.wheel(0, -1500);
+  await w.waitForTimeout(300);
+  await sendMessage(w, 'hello');
+  await idle(w);
+  assert.ok((await host()).gap < 5);
+});
+
+appTest("Claude's questions show what each option means, and take several when asked", async ({ w }) => {
+  await w.evaluate(() => {
+    window.__answer = null;
+    questionCard(activeChat(), {
+      questions: [
+        { header: 'Refund', question: 'How do you want to handle this?', options: [{ label: 'Both (Recommended)', description: 'Pay Jennifer now and rework the payout flow.' }, { label: 'Just pay Jennifer', description: 'Only the A$50 refund.' }] },
+        { question: 'Which shops?', multiSelect: true, options: [{ label: 'Comics Lounge' }, { label: 'Kintana' }] },
+      ],
+    }, (m) => (window.__answer = m));
+  });
+  const card = await w.$eval('.card.question', (e) => e.innerText);
+  assert.match(card, /Pay Jennifer now and rework the payout flow\./, 'the explanation is on the card, not only on hover');
+  assert.match(card, /REFUND|Refund/);
+  await w.click('.q-option:has-text("Both")');
+  await w.click('.q-option:has-text("Comics Lounge")');
+  await w.click('.q-option:has-text("Kintana")');
+  await w.click('.card.question button:has-text("Answer")');
+  const a = await w.evaluate(() => window.__answer);
+  assert.match(a, /"How do you want to handle this\?" → Both \(Recommended\)/);
+  assert.match(a, /"Which shops\?" → Comics Lounge, Kintana/);
+  assert.match(await w.$eval('.card.question .resolution', (e) => e.textContent), /Answered: Both \(Recommended\) · Comics Lounge, Kintana/);
+});
+
+appTest("a plan's to-dos tick off one by one as the agent finishes them, not all at once", async ({ w }) => {
+  const md = '# Camp\n\nBuild it in stages.\n\n## To-dos\n\n- [ ] Stage 1: placeholder bow with sway\n- [ ] Stage 2: guard with sword and patrol route\n- [ ] Stage 3: sword combat and takedown\n';
+  await w.evaluate((md) => {
+    window.__doc = openPlanDoc(md, { onBuild() {}, onKeep() {} });
+    __doc.resolve('Building', 'building');
+    __doc.todos([
+      { content: 'Stage 1: placeholder bow with sway', status: 'completed' },
+      { content: 'Stage 2: guard with sword and patrol route', status: 'in_progress' },
+      { content: 'Write DownwindGuard.h', status: 'completed' }, // a small step doesn't tick a big to-do
+    ]);
+  }, md);
+  const states = () => w.$$eval('#plan-preview .plan-todo', (e) => e.map((x) => x.className.replace('plan-todo ', '')));
+  assert.deepEqual(await states(), ['completed', 'in_progress', 'pending']);
+  // The turn ends partway: only what's done is ticked, and the bar says how far it got.
+  await w.evaluate(() => __doc.resolve('Built. The changes are in the chat.', 'built'));
+  assert.deepEqual(await states(), ['completed', 'pending', 'pending']);
+  assert.match(await w.$eval('#plan-bar', (e) => e.innerText), /1 of 3 done/);
+  // A later turn's list only has the next stage: what was ticked stays ticked.
+  await w.evaluate(() => __doc.todos([{ content: 'Stage 2: guard with sword, patrol route', status: 'completed' }]));
+  assert.deepEqual(await states(), ['completed', 'completed', 'pending']);
+});
+
+appTest('Auto mode is part of Agent now', async ({ w }) => {
+  const modes = await w.$$eval('#mode-menu button', (b) => b.map((x) => x.dataset.mode));
+  assert.deepEqual(modes, ['ask', 'plan', 'agent', 'debug']);
+  await w.evaluate(() => setMode('auto')); // saved from before
+  assert.equal(await w.evaluate(() => state.mode), 'agent');
+  assert.match(await w.$eval('#mode-btn', (e) => e.textContent), /^Agent/);
+});
+
+appTest('the composer menus stay inside a narrow chat panel', async ({ w }) => {
+  await w.evaluate(() => document.documentElement.style.setProperty('--chat-w', '330px'));
+  const inside = (sel) => w.evaluate((s) => {
+    const m = document.querySelector(s).getBoundingClientRect(), c = document.querySelector('#composer').getBoundingClientRect();
+    return m.left >= c.left - 1 && m.right <= Math.min(innerWidth, c.right) + 1 ? 'inside' : `${m.left}-${m.right} vs ${c.left}-${c.right}`;
+  }, sel);
+  await w.click('#mode-btn');
+  assert.equal(await inside('#mode-menu'), 'inside');
+  await w.click('#mode-btn');
+  await w.click('#agent-btn');
+  assert.equal(await inside('#agent-menu'), 'inside');
+});
+
+test('a long run plans milestones, works through each in a fresh chat, checks it and commits it', { timeout: 150000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const fs = require('fs');
+  const { execFileSync } = require('child_process');
+  const demo = path.join(p.agentDir, 'demo.json');
+  const block = (tag, o) => '```' + tag + '\n' + JSON.stringify(o) + '\n```';
+  fs.writeFileSync(
+    demo,
+    JSON.stringify([
+      { match: "You're planning a long run", steps: [{ say: 'Two steps.\n\n' + block('milestones', [{ title: 'Write the notes', what: 'Add notes.md.', done_when: 'notes.md exists', after: [] }, { title: 'Write the todo', what: 'Add todo.md.', done_when: 'todo.md lists two items', after: [1] }]) }] },
+      { match: 'Your milestone, 1 of 2', steps: [{ write: { path: 'notes.md', content: '# Notes\n' } }, { say: 'Done.\n\n' + block('milestone', { status: 'done', summary: 'Added notes.md.', questions: [{ question: 'Markdown or text?', assumption: 'Markdown' }], notes: 'Notes live in notes.md.' }) }] },
+      { match: 'The milestone: Write the notes', steps: [{ say: block('verdict', { pass: true, problems: [] }) }] },
+      { match: 'Your milestone, 2 of 2', steps: [{ write: { path: 'todo.md', content: '- one\n' } }, { say: block('milestone', { status: 'done', summary: 'Added todo.md.' }) }] },
+      { match: 'The milestone: Write the todo', steps: [{ say: block('verdict', { pass: false, problems: ['todo.md has one item, not two.'] }) }] },
+      { match: 'Fix these', steps: [{ write: { path: 'todo.md', content: '- one\n- two\n' } }, { say: block('milestone', { status: 'done', summary: 'todo.md has two items now.' }) }] },
+      { match: 'Check it again', steps: [{ say: block('verdict', { pass: true, problems: [] }) }] },
+    ])
+  );
+  const { app, w, errors } = await launch(p, dir, { FAKE_AGENT_DEMO: demo });
+  try {
+    await w.click('#btn-long-run');
+    await w.fill('.long-run-form textarea', 'Write the notes and the todo list');
+    // Cursor does the work and checks it here.
+    for (const sel of await w.$$('.long-run-form select')) await sel.selectOption({ label: 'Cursor' });
+    await w.click('.long-run-form button:has-text("Plan it")');
+    // The plan opens as a document to edit; Build it starts the run.
+    await w.waitForSelector('#plan-bar button:has-text("Build it")', { timeout: 30000 });
+    assert.match(await w.$eval('#plan-preview', (e) => e.innerText), /Write the notes[\s\S]*Done when: notes.md exists[\s\S]*Write the todo/);
+    await w.click('#plan-bar button:has-text("Build it")');
+    await w.waitForSelector('.card.long-run.summary', { timeout: 60000 }).catch(async (e) => {
+      console.log(JSON.stringify(await w.evaluate(() => ({ runs: state.settings.longRuns, chats: chats.map((c) => [c.title, c.busy, c.longRun, c.el.innerText.slice(-600)]), active: activeChat() && activeChat().title })), null, 1), errors);
+      throw e;
+    });
+    assert.match(await w.$eval('.card.long-run.summary', (e) => e.innerText), /2 of 2 milestones done\. 1 question it answered for itself: worth a look/);
+    // Each milestone is its own commit on the run's branch, and your folder is untouched.
+    const run = await w.evaluate(() => state.settings.longRuns[0]);
+    assert.equal(run.phase, 'done');
+    assert.equal(run.milestones[1].rounds, 1);
+    const log = execFileSync('git', ['log', '--format=%s', '-3'], { cwd: run.worktree.root, encoding: 'utf8' }).trim().split('\n');
+    assert.deepEqual(log.slice(0, 2), ['Write the todo', 'Write the notes']);
+    assert.equal(fs.readFileSync(path.join(run.worktree.root, 'todo.md'), 'utf8'), '- one\n- two\n');
+    assert.equal(fs.existsSync(path.join(dir, 'notes.md')), false);
+    // A report with a Windows path in it (not valid JSON as written) still counts.
+    const report = await w.evaluate(() => fenced('Done.\n\n```milestone\n{"status": "done", "summary": "Set C:\\Users\\Willi\\Game up"}\n```', 'milestone'));
+    assert.equal(report.status, 'done');
+    assert.match(report.summary, /Willi/);
+    // Nothing a run's agent asks waits for an answer: questions and risky commands get one at once.
+    const answers = await w.evaluate((id) => {
+      const got = [];
+      const chat = { longRun: { run: id, role: 'work', i: 0 } };
+      const ask = (req) => longRunApproval(chat, req, () => got.push('allow'), (m) => got.push(m));
+      ask({ toolName: 'AskUserQuestion', input: {} });
+      ask({ toolName: 'Bash', input: { command: 'git push --force' }, askRule: 'git push --force' });
+      ask({ toolName: 'Bash', input: { command: 'npm test' } });
+      return got;
+    }, run.id);
+    assert.match(answers[0], /Nobody is around to answer/);
+    assert.match(answers[1], /"git push --force" isn't allowed/);
+    assert.equal(answers[2], 'allow');
+    // Each milestone's chats closed once it was settled; the run's page shows how it went.
+    assert.deepEqual(await w.evaluate(() => chats.filter((c) => c.longRun).map((c) => c.longRun.role)), ['plan']);
+    await w.waitForSelector('#run-view:not(.hidden) .run-ms');
+    const page = await w.$eval('#run-view', (e) => e.innerText);
+    assert.match(page, /Finished: 2 of 2 done/);
+    assert.match(page, /Worth a look[\s\S]*Markdown or text\?[\s\S]*It went with: Markdown/);
+    assert.match(page, /Write the todo[\s\S]*fixed 1×/);
+    assert.match(await w.$eval('#run-view', (e) => e.textContent), /What it did: todo\.md has two items now/);
+    assert.equal(await w.$$eval('#run-view .run-progress .seg.done', (s) => s.length), 2);
+    // A closed milestone's chat opens again from the page.
+    await w.click('#run-view .run-ms:nth-child(2) summary');
+    await w.click('#run-view .run-ms:nth-child(2) button:has-text("Open its chat")');
+    await w.waitForFunction(() => /Write the todo/.test(activeChat().title));
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a long run runs each milestone’s check, waits for you where it needs you, re-plans, and stops at once', { timeout: 150000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const fs = require('fs');
+  const demo = path.join(p.agentDir, 'demo.json');
+  const block = (tag, o) => '```' + tag + '\n' + JSON.stringify(o) + '\n```';
+  const done = (summary) => block('milestone', { status: 'done', summary });
+  fs.writeFileSync(
+    demo,
+    JSON.stringify([
+      { match: "You're planning a long run", steps: [{ say: block('milestones', [{ title: 'Write the notes', what: 'Add notes.md.', done_when: 'notes.md exists', check: 'test -f notes.md', after: [] }, { title: 'Try the notes', needs_you: 'Read notes.md and say if it reads well', after: [1] }, { title: 'Write the todo', what: 'Add todo.md.', done_when: 'todo.md exists', after: [] }]) }] },
+      // It says it's done without writing the file: Switchdesk's own check catches that.
+      { match: 'Your milestone, 1 of 3', steps: [{ say: done('Added notes.md.') }] },
+      { match: 'Switchdesk ran `test -f notes.md` and it failed', steps: [{ write: { path: 'notes.md', content: '# Notes\n' } }, { say: done('Really added notes.md.') }] },
+      { match: 'The milestone: Write the notes', steps: [{ say: block('verdict', { pass: true, problems: [] }) }] },
+      { match: 'Milestone m1, "Write the notes", is done', steps: [{ say: block('replan', { changes: 'Added a readme once you have read the notes.', milestones: [{ id: 'm2', title: 'Try the notes', needs_you: 'Read notes.md and say if it reads well', after: ['m1'] }, { id: 'm3', title: 'Write the todo', what: 'Add todo.md.', done_when: 'todo.md exists', after: [] }, { title: 'Write the readme', what: 'Add README.md.', done_when: 'README.md exists', after: ['m2'] }] }) }] },
+      { match: 'Your milestone, 3 of 4', steps: [{ write: { path: 'todo.md', content: '- one\n' } }, { say: done('Added todo.md.') }] },
+      { match: 'The milestone: Write the todo', steps: [{ say: block('verdict', { pass: true, problems: [] }) }] },
+      { match: 'Your milestone, 4 of 4', steps: [{ say: 'Starting on the readme.' }, { wait: 60000 }, { say: done('Added README.md.') }] },
+    ])
+  );
+  const { app, w, errors } = await launch(p, dir, { FAKE_AGENT_DEMO: demo });
+  try {
+    await w.click('#btn-long-run');
+    await w.fill('.long-run-form textarea', 'Notes, a look from me, then the todo');
+    for (const sel of await w.$$('.long-run-form select')) await sel.selectOption({ label: 'Cursor' });
+    await w.click('.long-run-form button:has-text("Plan it")');
+    await w.waitForSelector('#plan-bar button:has-text("Build it")', { timeout: 30000 });
+    assert.match(await w.$eval('#plan-preview', (e) => e.innerText), /Check: test -f notes\.md[\s\S]*Needs you: Read notes\.md[\s\S]*After: 1/);
+    await w.click('#plan-bar button:has-text("Build it")');
+    // The todo goes ahead while the notes wait for you; then nothing else can go on without you.
+    const state = () => w.evaluate(() => state.settings.longRuns[0]);
+    await w.waitForFunction(() => (state.settings.longRuns[0] || {}).phase === 'waiting', null, { timeout: 60000 }).catch(async (e) => {
+      console.log(JSON.stringify(await state(), null, 1), errors);
+      throw e;
+    });
+    let run = await state();
+    assert.deepEqual(run.milestones.map((m) => [m.title, m.status]), [['Write the notes', 'done'], ['Try the notes', 'waiting'], ['Write the todo', 'done'], ['Write the readme', 'pending']]);
+    assert.equal(run.milestones[0].rounds, 1);
+    assert.equal(run.milestones[0].checkRun.ok, true);
+    assert.match(run.changes[0].text, /Added a readme/);
+    assert.equal(await w.$$eval('.card.long-run-wait:not(.resolved)', (c) => c.length), 1);
+    await w.waitForSelector('#run-view:not(.hidden) .run-yours');
+    assert.match(await w.$eval('#run-view', (e) => e.innerText), /Waiting on you: Try the notes[\s\S]*Plan changes \(1\)/);
+    await w.fill('#run-view .run-yours textarea', 'Reads well, keep it short');
+    await w.click('#run-view .run-yours button:has-text("Done")');
+    // What you said reaches the next milestone.
+    await w.waitForFunction(() => chats.some((c) => c.longRun && c.longRun.role === 'work' && c.busy && /4\/4/.test(c.title)), null, { timeout: 30000 });
+    assert.match(await w.evaluate(() => workerPrompt(runById(state.settings.longRuns[0].id), 3)), /Try the notes \(from the person running this\): Reads well, keep it short/);
+    assert.equal(await w.$$eval('.card.long-run-wait:not(.resolved)', (c) => c.length), 0);
+    // Stop halts the agent mid-step.
+    await w.evaluate(() => (window.confirm = () => true));
+    await w.waitForFunction(() => /Starting on the readme/.test(chats.find((c) => /4\/4/.test(c.title)).el.innerText));
+    await w.click('#run-view .run-head button:has-text("Stop")');
+    await w.waitForFunction(() => state.settings.longRuns[0].phase === 'stopped' && !chats.some((c) => c.longRun && c.busy), null, { timeout: 15000 }).catch(async (e) => {
+      console.log(JSON.stringify(await w.evaluate(() => [state.settings.longRuns[0].phase, chats.map((c) => [c.title, c.busy])])));
+      console.log(fs.readFileSync(path.join(p.agentDir, 'log.jsonl'), 'utf8').split('\n').filter((l) => /cancel|prompt|"result"/.test(l)).slice(-8).map((l) => l.slice(0, 200)).join('\n'));
+      throw e;
+    });
+    run = await state();
+    assert.equal(run.milestones[3].status, 'pending');
+    assert.match(run.milestones[3].why, /stopped partway/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test('other apps hand work to Switchdesk through its MCP server, and read the result', { timeout: 120000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const other = project();
+  const fs = require('fs');
+  const { spawn } = require('child_process');
+  const demo = path.join(p.agentDir, 'demo.json');
+  fs.writeFileSync(demo, JSON.stringify([{ match: 'Add a changelog', steps: [{ write: { path: 'CHANGELOG.md', content: '# Changes\n' } }, { say: 'Added CHANGELOG.md.' }] }]));
+  const { app, w, errors } = await launch(p, dir, { FAKE_AGENT_DEMO: demo });
+  try {
+    // Settings → Other apps adds Switchdesk to Claude Desktop's MCP settings, keeping what's there.
+    const cfgFile = path.join(p.home, '.config', 'Claude', 'claude_desktop_config.json');
+    fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+    fs.writeFileSync(cfgFile, JSON.stringify({ mcpServers: { other: { command: 'x' } }, theme: 'dark' }));
+    await w.evaluate(() => openSettings('apps'));
+    await w.click('button:has-text("Add to Claude Desktop")');
+    await w.waitForSelector('button:has-text("Added to Claude Desktop")');
+    const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    assert.equal(cfg.theme, 'dark');
+    assert.ok(cfg.mcpServers.other);
+    const spec = cfg.mcpServers.switchdesk;
+    await w.keyboard.press('Escape');
+    // Claude Desktop starts it the way the entry says.
+    const mcp = spawn(spec.command, spec.args, { env: { ...process.env, ...spec.env } });
+    let buf = '';
+    const waiting = new Map();
+    mcp.stdout.on('data', (c) => {
+      buf += c;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const m = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        if (waiting.has(m.id)) waiting.get(m.id)(m);
+      }
+    });
+    let n = 0;
+    const rpc = (method, params) => new Promise((r) => (waiting.set(++n, r), mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n')));
+    const tool = async (name, args) => {
+      const r = (await rpc('tools/call', { name, arguments: args })).result;
+      return { ...JSON.parse(r.isError ? '{}' : r.content[0].text), isError: r.isError, text: r.content[0].text };
+    };
+    try {
+      await rpc('initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'claude-ai', version: '1' }, capabilities: {} });
+      assert.deepEqual((await rpc('tools/list')).result.tools.map((t) => t.name), ['switchdesk_folders', 'switchdesk_start', 'switchdesk_chats', 'switchdesk_read', 'switchdesk_send', 'switchdesk_stop']);
+      assert.deepEqual((await tool('switchdesk_folders', {})).open, [dir]);
+      // It hands over a task: a chat starts in the folder, with the agent it asked for.
+      const started = await tool('switchdesk_start', { folder: dir, task: 'Add a changelog file', agent: 'cursor' });
+      assert.equal(started.agent, 'Cursor');
+      const read = await tool('switchdesk_read', { chat: started.chat, wait_seconds: 30 });
+      assert.equal(read.working, false);
+      assert.match(read.messages.map((m) => m.text).join('\n'), /From Claude Desktop: Add a changelog file[\s\S]*Added CHANGELOG\.md/);
+      assert.equal(fs.readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8'), '# Changes\n');
+      assert.match(await w.evaluate(() => activeChat().title), /Add a changelog file/);
+      assert.equal((await tool('switchdesk_chats', { folder: dir })).chats.length, 1);
+      // A folder that isn't open gets a window of its own.
+      const there = await tool('switchdesk_start', { folder: other, task: 'Add a changelog here too', agent: 'Cursor', own_copy: true });
+      assert.ok(there.chat && there.copy, there.text);
+      assert.equal((await tool('switchdesk_read', { chat: there.chat, wait_seconds: 30 })).working, false);
+      assert.equal(fs.existsSync(path.join(there.copy, 'CHANGELOG.md')), true);
+      assert.equal(fs.existsSync(path.join(other, 'CHANGELOG.md')), false);
+      assert.equal(app.windows().length, 2);
+      const bad = await tool('switchdesk_start', { folder: path.join(dir, 'nope'), task: 'x' });
+      assert.ok(bad.isError);
+      assert.match(bad.text, /There's no folder at/);
+    } finally {
+      mcp.kill();
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a chat left alone stops its agent, and the next message picks the conversation up again', { timeout: 90000 }, async () => {
+  const p = profile();
+  const dir = project();
+  const fs = require('fs');
+  const runs = () => (fs.existsSync(path.join(p.agentDir, 'claude-runs.jsonl')) ? fs.readFileSync(path.join(p.agentDir, 'claude-runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  const { app, w, errors } = await launch(p, dir, { SWITCHDESK_SLEEP_AFTER: '2000' });
+  try {
+    await w.evaluate(async (bin) => {
+      state.settings = await desk.setSettings({ claudePath: bin });
+      await agentStatus('claude', true);
+      await checkCli();
+    }, path.join(__dirname, 'fake-claude', 'claude'));
+    await chatWith(w, 'claude', 'ask');
+    await sendMessage(w, 'hello there');
+    await w.waitForFunction(() => activeChat().busy || activeChat().sessionId);
+    await idle(w);
+    const first = runs().find((r) => r.pid && !r.args.includes('--version') && r.args.includes('--input-format'));
+    assert.ok(first, JSON.stringify(runs()) + (await w.evaluate(() => activeChat().el.innerText)));
+    // Left alone, its process ends.
+    await w.waitForTimeout(500);
+    const deadline = Date.now() + 15000;
+    while (!runs().some((r) => r.exit === first.pid) && Date.now() < deadline) await w.waitForTimeout(300);
+    assert.ok(runs().some((r) => r.exit === first.pid), 'the idle agent stopped');
+    assert.doesNotMatch(await w.evaluate(() => activeChat().el.innerText), /stopped|exited|error/i);
+    // The next message starts it again on the same conversation.
+    await sendMessage(w, 'and again');
+    await idle(w);
+    const again = runs().filter((r) => r.pid && r.args.includes('--input-format')).pop();
+    assert.notEqual(again.pid, first.pid);
+    assert.equal(again.args[again.args.indexOf('--resume') + 1], `fake-claude-${first.pid}`);
+    assert.equal(await w.$$eval('.msg-user', (m) => m.length), 2);
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test('the status bar shows the same plan limits in every window', { timeout: 120000 }, async () => {
+  const p = profile();
+  const { app, w, errors } = await launch(p, project());
+  try {
+    const key = await w.evaluate(() => usageKey(activeChat()));
+    await w.evaluate((k) => (acct.usage.set(k, { short: { pct: 46 }, long: { pct: 59 }, at: Date.now() - 86400e3 }), renderAccountPill()), key);
+    const [w2] = await Promise.all([app.waitForEvent('window'), w.evaluate((d) => desk.newWindow(d), project())]);
+    await w2.waitForFunction(() => typeof desk !== 'undefined' && typeof acct !== 'undefined', null, { timeout: 30000 });
+    // A chat in the other window hears newer limits.
+    await w2.evaluate((k) => desk.usage.limits(k, { short: { pct: 97 }, long: { pct: 41 }, at: Date.now() }), key);
+    await until(w, () => /5h.*97%.*7d.*41%/s.test($('#status-limit').innerText));
+    // A window that has reset since shows as empty again.
+    await w.evaluate((k) => (acct.usage.set(k, { short: { pct: 80, resetsAt: Date.now() - 1000 }, long: { pct: 41 }, at: Date.now() }), renderAccountPill()), key);
+    assert.match(await w.$eval('#status-limit', (e) => e.innerText), /5h.*0%/s);
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+appTest('agents leave themselves out of commits and PRs unless credit is turned on', async ({ w, p }) => {
+  const settingsArg = () => {
+    const runs = fs.readFileSync(path.join(p.agentDir, 'claude-runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.args && r.args.includes('-p'));
+    const args = runs.pop().args;
+    return args.includes('--settings') ? JSON.parse(args[args.indexOf('--settings') + 1]) : {};
+  };
+  fs.mkdirSync(path.join(p.home, '.copilot'), { recursive: true });
+  await w.evaluate(async (bin) => {
+    state.settings = await desk.setSettings({ claudePath: bin });
+    await agentStatus('claude', true);
+    await checkCli();
+  }, path.join(__dirname, 'fake-claude', 'claude'));
+  // Off by default: Claude Code's attribution is emptied, Copilot's own setting turned off, and
+  // Copilot told to leave itself out.
+  await chatWith(w, 'claude');
+  await sendMessage(w, 'hello');
+  await idle(w);
+  assert.deepEqual(settingsArg().attribution, { commit: '', pr: '', sessionUrl: false });
+  await chatWith(w, 'copilot');
+  await sendMessage(w, 'hello');
+  await idle(w);
+  assert.match(prompts(p, 'copilot').pop(), /Don't credit yourself/);
+  const copilotSettings = path.join(p.home, '.copilot', 'settings.json');
+  assert.equal(JSON.parse(fs.readFileSync(copilotSettings, 'utf8')).includeCoAuthoredBy, false);
+  // Turned on in Settings → General: new chats keep the agents' own attribution.
+  await w.evaluate(() => openSettings('general'));
+  await w.click('text=Let agents credit themselves in commits and pull requests');
+  await until(w, () => state.settings.agentCredit === true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(copilotSettings, 'utf8')), {}, "Copilot's setting is put back");
+  await chatWith(w, 'claude');
+  await sendMessage(w, 'hello again');
+  await idle(w);
+  assert.equal(settingsArg().attribution, undefined);
+  await chatWith(w, 'copilot');
+  await sendMessage(w, 'hello again');
+  await idle(w);
+  assert.doesNotMatch(prompts(p, 'copilot').pop(), /Don't credit yourself/);
 });

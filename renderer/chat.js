@@ -1,6 +1,6 @@
 /* global $, h, state, desk, toast, renderMarkdown, toRel, openFile, openDiff, reloadOpenFiles, refreshFiles, renderTree,
-   activeTab, activateTab, cliState, showSetup, autoGrow, MODES, MODE_LABEL, EDIT_TOOLS, HIDDEN_TOOLS, refreshGit, reviews, addReviews, dropReviews, revealFirstChange, renderWorktreeBar, refreshWorktree, closeWorktreeChat, openPlanDoc, renderCompareBar, opinionDone, secondOpinion,
-   acct, chatAccount, multiAccount, renderAccountPill, noteAccountUsage, signInAccount, agentOf, agentLabel, renderAgentPicker, agentState, agentStatus, agentInfo, reopenAgentChat */
+   activeTab, activateTab, cliState, showSetup, autoGrow, MODES, MODE_LABEL, EDIT_TOOLS, HIDDEN_TOOLS, refreshGit, reviews, addReviews, dropReviews, revealFirstChange, renderWorktreeBar, refreshWorktree, closeWorktreeChat, openPlanDoc, renderCompareBar, opinionDone, secondOpinion, longRunTurnEnded, longRunApproval,
+   acct, chatAccount, multiAccount, renderAccountPill, noteAccountUsage, signInAccount, agentOf, agentLabel, renderAgentPicker, agentState, agentStatus, agentInfo, reopenAgentChat, markPristine, noteMade, restoreMade, linkMadePaths, deskGreeting */
 'use strict';
 
 // ------------------------------------------------------------------ chat tabs
@@ -15,15 +15,18 @@ let activeChatId = null;
 
 const activeChat = () => chats.find((c) => c.id === activeChatId) || null;
 const chatById = (id) => chats.find((c) => c.id === id) || null;
+const inDesk = () => document.body.classList.contains('desk');
+const ALT_KEY = navigator.platform.startsWith('Mac') ? '⌥' : 'Alt';
 
 // An error that ended a turn, with a way to report it (a GitHub issue you read before sending).
-function turnError(text, chat) {
+// raw: the agent's own words, which can say when a limit resets.
+function turnError(text, chat, raw) {
   const report = h('button', { class: 'err-report', title: 'Open a GitHub issue with this error, your version and system filled in. You can edit it before sending.', onclick: () => desk.reportProblem({ agent: agentOf(chat), error: text }) }, 'Report this');
   const limit = LIMIT_RE.test(text);
-  if (limit) noteLimitHit(chat);
-  // On Auto, Switchdesk carries on in the next agent by itself.
-  if (limit && chat.auto) setTimeout(() => autoCarryOn(chat), 0);
-  return h('div', { class: 'turn-error' }, h('span', { class: 'err-text' }, text), limit ? null : report, limit && !chat.auto ? limitOptions(chat) : null);
+  if (limit) noteLimitHit(chat, raw || text);
+  // On Auto, Switchdesk carries on in the next agent by itself. A long run sees to its own.
+  if (limit && chat.auto && !chat.longRun) setTimeout(() => autoCarryOn(chat), 0);
+  return h('div', { class: 'turn-error' }, h('span', { class: 'err-text' }, text), limit ? null : report, limit && !chat.auto && !chat.longRun ? limitOptions(chat) : null);
 }
 
 // What agents say when a plan or API key has run out for now.
@@ -50,16 +53,83 @@ function limitOptions(chat) {
       const s = await agentStatus(a.id);
       if (s.installed && s.loggedIn) row.append(h('button', { class: 'btn small', onclick: () => go(() => pickAgent(a.id)) }, a.label));
     }
-    if (row.children.length === 1) row.replaceChildren(h('span', { class: 'small' }, 'Set up another agent in Settings → Agents to carry on while this one is out.'));
+    const others = row.children.length > 1;
+    // With nowhere else to go, it waits for the limit to reset and carries on (Settings → Usage).
+    if (!others && carryOnAtReset()) return row.replaceChildren(), carryOnLater(chat);
+    if (!others) row.replaceChildren(h('span', { class: 'small' }, 'Set up another agent in Settings → Agents to carry on while this one is out, or'));
+    else row.append(h('span', { class: 'small' }, 'or'));
+    row.append(h('button', { class: 'btn small', onclick: () => (row.remove(), carryOnLater(chat)) }, `wait and carry on ${atText(limitResetAt(chat))}`));
   })();
   return row;
 }
 
+// ---------- carrying on when a limit resets
+//
+// A chat whose agent ran out, with no other agent to move to, waits for the limit to reset and then
+// carries on by itself. It checks the clock rather than a timer, so it still goes after the
+// computer has slept. Sending anything yourself in the meantime cancels the wait.
+
+const CARRY_ON_RESET = 'Carry on with the task from where it stopped. You hit your usage limit partway through, and it has reset now.';
+const RESET_SLACK = 2 * 60e3; // a little after the reset, so the agent's count has moved on
+const RESET_TRIES = 6;
+const resetWaits = new Map(); // chat id -> { at, el }
+const resetTries = new Map(); // chat id -> waits in a row without a turn that worked
+
+const carryOnAtReset = () => !state.settings || state.settings.carryOnAtReset !== false;
+const atText = (t) => {
+  const d = new Date(t);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? `at ${time}` : `${d.toLocaleDateString([], { weekday: 'long' })} at ${time}`;
+};
+
+function carryOnLater(chat, why) {
+  const tries = (resetTries.get(chat.id) || 0) + 1;
+  if (tries > RESET_TRIES) return appendChat(h('div', { class: 'notice' }, `${why ? why + ' ' : ''}It has waited for the limit ${RESET_TRIES} times in a row, so it stopped. Send a message to carry on.`), chat);
+  resetTries.set(chat.id, tries);
+  cancelCarryOn(chat);
+  const at = limitResetAt(chat) + RESET_SLACK;
+  const el = h(
+    'div',
+    { class: 'notice reset-wait' },
+    `${why ? why + ' ' : ''}It carries on by itself ${atText(at)}, when the limit resets. `,
+    h('a', { href: '#', onclick: (e) => (e.preventDefault(), cancelCarryOn(chat, 'Cancelled. Send a message when you want to carry on.')) }, 'Cancel')
+  );
+  resetWaits.set(chat.id, { at, el });
+  appendChat(el, chat);
+  queueSaveWorkspace();
+}
+
+function cancelCarryOn(chat, say) {
+  const w = resetWaits.get(chat.id);
+  if (!w) return;
+  resetWaits.delete(chat.id);
+  w.el.replaceChildren(say || 'You carried on yourself, so it stopped waiting.');
+}
+
+function checkResetWaits() {
+  for (const [id, w] of [...resetWaits]) {
+    const chat = chatById(id);
+    if (!chat) {
+      resetWaits.delete(id);
+      continue;
+    }
+    if (w.at > Date.now() || chat.busy) continue;
+    resetWaits.delete(id);
+    w.el.replaceChildren('The limit has reset, so it carried on.');
+    send(CARRY_ON_RESET, MODES.includes(chat.lastMode) ? chat.lastMode : 'agent', 'Carry on (the limit reset)', chat);
+  }
+}
+setInterval(checkResetWaits, 20 * 1000);
+
 function emptyState() {
+  // In Desk, a new chat in a project opens on the project's home: its instructions and latest chats.
+  const home = h('div', { class: 'project-home' });
+  if (document.body.classList.contains('desk')) setTimeout(() => fillProjectHome(home));
   return h(
     'div',
     { class: 'empty-chat' },
-    h('h2', { class: 'desk-intro' }, 'What would you like to work on?'),
+    home,
+    h('h2', { class: 'desk-intro' }, h('span', { class: 'desk-mark', 'aria-hidden': 'true' }, '✦'), `${deskGreeting()}. What are we working on?`),
     state.folder
       ? h('p', { class: 'code-intro' }, h('b', {}, 'Ask'), ' to explore the code, ', h('b', {}, 'Plan'), ' to agree an approach first, or ', h('b', {}, 'Agent'), ' to make changes.')
       : h('p', {}, 'Ask anything. With no folder open this is a plain chat. Open a folder to let the agent work on your files.'),
@@ -123,6 +193,7 @@ function switchChat(id) {
   renderAgentPicker();
   for (const el of document.querySelectorAll('.history-row')) el.classList.toggle('active', el.dataset.chat ? el.dataset.chat === activeChat()?.id : el.dataset.session === activeChat()?.sessionId);
   renderDeskOutputs();
+  markPristine();
   // Every chat shares one scroller, so a switched-to chat opens at its latest messages, not wherever
   // the last one was. Again on the next frame, after the bars above it have settled.
   scrollChat(activeChat(), true);
@@ -188,17 +259,40 @@ function newChat() {
   $('#input').focus();
 }
 
+// New messages keep the chat at its latest, unless you've scrolled up to read: then it stays where
+// you are, and a button takes you back down. Sending a message or switching chats goes to the end.
 function scrollChat(chat, force) {
   const el = $('#messages-host');
   if (chat && chat.id !== activeChatId) return;
-  if (force || el.scrollHeight - el.scrollTop - el.clientHeight < 140) el.scrollTop = el.scrollHeight;
+  if (force && chat) chat.readingBack = false;
+  if (force || !(chat && chat.readingBack)) el.scrollTop = el.scrollHeight;
+  else $('#jump-latest').classList.remove('hidden');
+  if (force || !(chat && chat.readingBack)) $('#jump-latest').classList.add('hidden');
+}
+
+function wireChatScroll() {
+  const el = $('#messages-host');
+  let last = 0;
+  el.addEventListener('scroll', () => {
+    const chat = activeChat();
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // Moving up means reading back; reaching the end again means following along.
+    if (chat && el.scrollTop < last - 2 && gap > 40) chat.readingBack = true;
+    else if (chat && gap < 40) {
+      chat.readingBack = false;
+      $('#jump-latest').classList.add('hidden');
+    }
+    last = el.scrollTop;
+  });
+  $('#jump-latest').addEventListener('click', () => scrollChat(activeChat(), true));
 }
 
 function appendChat(node, chat = activeChat()) {
   const empty = $('.empty-chat', chat.el);
   if (empty) empty.remove();
   chat.el.append(node);
-  scrollChat(chat, true);
+  if (empty && chat === activeChat()) markPristine();
+  scrollChat(chat);
   return node;
 }
 
@@ -347,39 +441,124 @@ async function loadHistory(fresh) {
   if ((state.folder ? state.folder.root : '') === root) loadHistory();
 }
 
+// Your own names and pins for past chats, kept in settings by the chat's id (Claude's session id, or
+// the other agent's), so they're the same in Code and Desk and in every window.
+const chatKey = (c) => c.sessionId || null;
+const pinnedChats = () => new Set((state.settings && state.settings.chatPins) || []);
+const chatTitleFor = (id, fallback) => (id && state.settings && state.settings.chatTitles && state.settings.chatTitles[id]) || fallback;
+
+async function togglePin(id) {
+  if (!id) return toast('Send a message first, then you can pin this chat.');
+  const pins = pinnedChats();
+  pins.has(id) ? pins.delete(id) : pins.add(id);
+  state.settings = await desk.setSettings({ chatPins: [...pins].slice(-200) });
+  loadHistory();
+}
+
+async function renameChat(id, title, chat) {
+  title = (title || '').trim().slice(0, 80);
+  if (chat) {
+    chat.title = title || chat.title;
+    renderChatTabs();
+  }
+  if (id) {
+    const titles = { ...((state.settings && state.settings.chatTitles) || {}) };
+    if (title) titles[id] = title;
+    else delete titles[id];
+    const keep = Object.entries(titles).slice(-500);
+    state.settings = await desk.setSettings({ chatTitles: Object.fromEntries(keep) });
+    if (title) desk.made.retitle(id, title).catch(() => {});
+  }
+  loadHistory();
+}
+
+// Turns a row's title into a box to type its new name in. Enter saves, Escape cancels.
+function startRename(row, id, current, chat) {
+  const t = $('.t', row);
+  const box = h('input', { class: 'history-rename', value: current, spellcheck: 'false' });
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    if (save && box.value.trim() && box.value.trim() !== current) renameChat(id, box.value, chat);
+    else loadHistory();
+  };
+  box.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(true);
+    else if (e.key === 'Escape') finish(false);
+  });
+  box.addEventListener('blur', () => finish(true));
+  box.addEventListener('click', (e) => e.stopPropagation());
+  t.replaceChildren(box);
+  box.focus();
+  box.select();
+}
+
+// When a chat was last used, in the groups Claude's app lists them in.
+function chatGroup(at, now = new Date()) {
+  if (!at) return 'Older';
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (at >= day) return 'Today';
+  if (at >= day - 864e5) return 'Yesterday';
+  if (at >= day - 7 * 864e5) return 'Previous 7 days';
+  if (at >= day - 30 * 864e5) return 'Previous 30 days';
+  return 'Older';
+}
+
+function historyRow({ id, title, agent, when, active, open, chat, pinned, onclick }) {
+  const row = h(
+    'div',
+    { class: `history-row${active ? ' active' : ''}${pinned ? ' pinned' : ''}`, ...(chat ? { 'data-chat': chat.id } : {}), ...(id ? { 'data-session': id } : {}), onclick },
+    h('div', { class: 't' }, title),
+    h('div', { class: 'd' }, h('span', { class: 'agent-tag' }, agent), open ? 'Open now' : when ? new Date(when).toLocaleString() : ''),
+    h(
+      'div',
+      { class: 'history-actions' },
+      h('button', { class: 'history-act', title: 'Rename', onclick: (e) => (e.stopPropagation(), startRename(row, id, title, chat)) }, '✎'),
+      h('button', { class: `history-act pin${pinned ? ' on' : ''}`, title: pinned ? 'Unpin' : 'Pin to the top', onclick: (e) => (e.stopPropagation(), togglePin(id)) }, pinned ? '★' : '☆')
+    )
+  );
+  return row;
+}
+
 function renderHistory(list, rows, loading) {
-  rows = rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 150);
+  rows = rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 300);
+  const query = (($('#history-filter') || {}).value || '').trim().toLowerCase();
+  const pins = pinnedChats();
   // Chats open in tabs that their agent hasn't listed yet go first, so a new chat is there straight away.
   const listed = new Set(rows.map((r) => r.id));
   const open = chats.filter((c) => !isPristine(c) && !(c.sessionId && listed.has(c.sessionId)));
-  const items = [
-    ...open.map((c) =>
-      h(
-        'div',
-        { class: `history-row${c === activeChat() ? ' active' : ''}`, 'data-chat': c.id, onclick: () => switchChat(c.id) },
-        h('div', { class: 't' }, c.title),
-        h('div', { class: 'd' }, h('span', { class: 'agent-tag' }, agentLabel(c)), 'Open now')
-      )
-    ),
-    ...(rows.length || open.length || loading ? [] : [h('div', { class: 'muted small', style: 'padding:12px' }, state.folder ? 'No chats in this folder yet.' : 'No chats yet.')]),
-    ...rows.map((r) =>
-      h(
-        'div',
-        { class: `history-row${activeChat()?.sessionId === r.id ? ' active' : ''}`, 'data-session': r.id, onclick: () => openSession(r) },
-        h('div', { class: 't' }, r.title),
-        h('div', { class: 'd' }, h('span', { class: 'agent-tag' }, agentInfo(r.agent).label), r.updatedAt ? new Date(r.updatedAt).toLocaleString() : '')
-      )
-    ),
-    loading ? h('div', { class: 'muted small', style: 'padding:8px 12px' }, 'Looking for chats from your other agents…') : null,
-  ];
-  list.replaceChildren(...items.filter(Boolean));
+  const entries = [
+    ...open.map((c) => ({ id: chatKey(c), title: chatTitleFor(chatKey(c), c.title), agent: agentLabel(c), when: Date.now(), open: true, chat: c, active: c === activeChat(), onclick: () => switchChat(c.id) })),
+    ...rows.map((r) => ({ id: r.id, title: chatTitleFor(r.id, r.title), agent: agentInfo(r.agent).label, when: r.updatedAt, active: activeChat()?.sessionId === r.id, chat: chats.find((c) => c.sessionId === r.id), onclick: () => openSession(r) })),
+  ]
+    .map((e) => ({ ...e, pinned: !!e.id && pins.has(e.id) }))
+    .filter((e) => !query || String(e.title).toLowerCase().includes(query) || e.agent.toLowerCase().includes(query));
+  const groups = new Map();
+  for (const e of entries) {
+    const g = e.pinned ? 'Pinned' : e.open ? 'Open now' : chatGroup(e.when);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(e);
+  }
+  const order = ['Pinned', 'Open now', 'Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days', 'Older'];
+  const items = [];
+  for (const g of order) {
+    if (!groups.has(g)) continue;
+    items.push(h('div', { class: 'history-group' }, g));
+    items.push(...groups.get(g).slice(0, g === 'Older' ? 100 : 300).map(historyRow));
+  }
+  if (!entries.length && !loading)
+    items.push(h('div', { class: 'muted small', style: 'padding:12px' }, query ? `No chats match "${query}".` : state.folder ? 'No chats in this folder yet.' : 'No chats yet.'));
+  if (loading) items.push(h('div', { class: 'muted small', style: 'padding:8px 12px' }, 'Looking for chats from your other agents…'));
+  list.replaceChildren(...items);
 }
 
 // Shows earlier messages in a chat tab.
 function renderPast(chat, msgs) {
   for (const m of msgs) {
     if (m.uuid) chat.lastReply = m.uuid;
-    if (m.role === 'user') appendChat(userBubble(chat, [m.text], { text: m.text, after: m.after || null, turnId: null }), chat);
+    if (m.role === 'user') appendChat(m.steered ? steerBubble(m.text, [], true) : userBubble(chat, [m.text], { text: m.text, after: m.after || null, turnId: null }), chat);
     else if (m.role === 'assistant') {
       const el = h('div', { class: 'msg-text' });
       renderMarkdown(el, m.text);
@@ -390,6 +569,40 @@ function renderPast(chat, msgs) {
       appendChat(tool.el, chat);
     } else if (m.role === 'tool-result') pastSubagent(chat, m);
   }
+}
+
+// Chats still running in this window: after a reload, or (Switchdesk in a browser) on a screen that
+// opens a window another screen started them in. Each comes back with what it said so far, carries
+// on showing its reply as it comes, and asks again for the approvals it's waiting on.
+async function reattachLiveChats() {
+  if (!desk.liveChats) return;
+  const live = await desk.liveChats().catch(() => []);
+  for (const l of live) {
+    if (chatById(l.chatId)) continue;
+    const chat = isPristine(activeChat()) && !activeChat().worktree ? activeChat() : createChat();
+    chat.id = l.chatId;
+    chat.agent = l.agent || 'claude';
+    chat.account = l.account || chat.account;
+    chat.sessionId = l.sessionId;
+    chat.el.replaceChildren();
+    if (l.sessionId && chat.agent === 'claude') {
+      const msgs = await desk.loadSession(l.sessionId, l.cwd || undefined, chat.account).catch(() => []);
+      const row = msgs.find((m) => m.role === 'user' && m.text);
+      chat.title = chatTitleFor(l.sessionId, row ? row.text.split('\n')[0] : 'Chat').slice(0, 60);
+      renderPast(chat, msgs);
+      await restoreMade(chat, l.sessionId).catch(() => {});
+    }
+    if (l.busy) {
+      const mode = MODES.includes(l.mode) ? l.mode : 'agent';
+      chat.lastMode = mode;
+      appendChat(h('div', { class: 'notice' }, 'Still working on this. Its reply carries on here.'), chat);
+      chat.turn = { bubble: null, mode, blocks: new Map(), tools: new Map(), streamedMsgIds: new Set(), autoEdits: mode === 'agent' || mode === 'auto' || mode === 'debug', started: Date.now(), background: true, planBuild: null };
+      chat.busy = true;
+    }
+    switchChat(chat.id);
+    for (const ask of l.asks || []) handleApproval(ask);
+  }
+  if (live.length) loadHistory();
 }
 
 async function openSession(row, worktree, account) {
@@ -410,11 +623,12 @@ async function openSession(row, worktree, account) {
     refreshWorktree(chat);
   }
   chat.sessionId = row.id;
-  chat.title = row.title.slice(0, 60);
+  chat.title = chatTitleFor(row.id, row.title).slice(0, 60);
   chat.el.replaceChildren();
   chat.lastReply = null;
   chat.resumeAt = null;
   renderPast(chat, msgs);
+  await restoreMade(chat, row.id);
   appendChat(h('div', { class: 'notice' }, 'Continuing this conversation. New messages resume it in Claude Code.'), chat);
   switchChat(chat.id);
   loadHistory();
@@ -534,7 +748,7 @@ function userBubble(chat, body, rw) {
   const el = h(
     'div',
     { class: 'msg-user' },
-    h('button', { class: 'rewind-btn', title: 'Rewind to here: undo this message and everything after it', onclick: () => rewindTo(chat, el) }, '↺ Rewind'),
+    h('button', { class: 'rewind-btn', title: 'Rewind to here: undo this message and everything after it, and put it back in the box to change', onclick: () => rewindTo(chat, el) }, h('span', { class: 'code-only' }, '↺ Rewind'), h('span', { class: 'desk-only' }, '✎ Edit')),
     ...body
   );
   el.rw = rw;
@@ -542,6 +756,7 @@ function userBubble(chat, body, rw) {
 }
 
 function startTurn(chat, shown, mode, images, rwText) {
+  cancelCarryOn(chat); // you sent something while it waited for a limit to reset
   const bubble = appendChat(
     userBubble(
       chat,
@@ -550,10 +765,11 @@ function startTurn(chat, shown, mode, images, rwText) {
         shown,
         images && images.length ? h('div', { class: 'msg-images' }, ...images.map((im) => h('img', { src: `data:${im.mediaType};base64,${im.data}` }))) : null,
       ],
-      { text: rwText ?? shown, after: chat.resumeAt || chat.lastReply || null, turnId: null }
+      { text: rwText ?? shown, after: chat.resumeAt || chat.lastReply || null, turnId: null, mode }
     ),
     chat
   );
+  scrollChat(chat, true); // your own message: back to the end
   chat.turn = {
     bubble,
     mode,
@@ -565,6 +781,7 @@ function startTurn(chat, shown, mode, images, rwText) {
     started: Date.now(),
     planBuild: chat.planBuildNext || null,
   };
+  if (chat.planBuildNext) chat.planJob = chat.planBuildNext;
   chat.cleanupNext = false;
   chat.planBuildNext = null;
   chat.lastMode = mode;
@@ -574,10 +791,13 @@ function startTurn(chat, shown, mode, images, rwText) {
 }
 
 // Claude's own turn after its background subagents finished: like one you sent, minus the message.
-function startBackgroundTurn(chat) {
-  waitingForBackground(chat, false);
-  const mode = chat.lastMode || 'agent';
-  appendChat(h('div', { class: 'notice' }, 'Claude is carrying on with what its background subagents reported.'), chat);
+// steer: it's answering a message you sent mid-turn that the last turn ended before taking in.
+function startBackgroundTurn(chat, steer) {
+  const mode = MODES.includes(chat.lastMode) ? chat.lastMode : 'agent';
+  if (!steer) {
+    waitingForBackground(chat, false);
+    appendChat(h('div', { class: 'notice' }, 'Claude is carrying on with what its background subagents reported.'), chat);
+  }
   chat.turn = { bubble: null, mode, blocks: new Map(), tools: new Map(), streamedMsgIds: new Set(), autoEdits: mode === 'agent' || mode === 'auto' || mode === 'debug', started: Date.now(), background: true, planBuild: (chat.bgCarry && chat.bgCarry.planBuild) || null };
   chat.bgCarry = null;
   chat.busy = true;
@@ -605,17 +825,22 @@ function queueRender(chat, block) {
     requestAnimationFrame(() => {
       for (const [b, c] of renderQueued) {
         renderMarkdown(b.el, b.text);
+        relinkMade(c);
         scrollChat(c);
       }
       renderQueued = new Map();
     });
 }
 
+// A reply drawn again (it streams in) loses its links to the files the chat made: put them back.
+const relinkMade = (chat) => chat.outputs && chat.outputs.size && linkMadePaths(chat);
+
 function handleEvent(chat, ev) {
   if (ev.parent_tool_use_id) return subagentEvent(chat, ev); // shown when you open its row (subagents.js)
   if (ev.type === 'system' && /^(task_|background_tasks)/.test(ev.subtype || '')) subagentStatus(chat, ev);
   // Claude carrying on by itself after its background subagents finished.
   if (ev.type === 'system' && ev.subtype === 'background_turn') return !chat.turn && startBackgroundTurn(chat);
+  if (ev.type === 'system' && ev.subtype === 'steer_turn') return !chat.turn && startBackgroundTurn(chat, true);
   const turn = chat.turn;
   switch (ev.type) {
     case 'system':
@@ -666,6 +891,11 @@ function handleEvent(chat, ev) {
       break;
     }
     case 'user':
+      // Claude Code echoing a message as Claude takes it in: one you sent mid-turn has reached it.
+      if (ev.isReplay) {
+        if (ev.steered) steerTakenIn(chat);
+        break;
+      }
       if (!turn) break;
       for (const b of ev.message?.content || []) {
         if (b.type !== 'tool_result') continue;
@@ -676,19 +906,26 @@ function handleEvent(chat, ev) {
     case 'result':
       if (ev.session_id) chat.sessionId = ev.session_id;
       chat.usage.turns++;
+      if (!ev.is_error) resetTries.delete(chat.id);
       recordUsage(chat, ev);
       if (chat.id === activeChatId) renderChatMeta();
       if (turn) {
         if (turn.interrupted) appendChat(h('div', { class: 'notice' }, turn.forQueued ? 'Interrupted to send your new message.' : 'Stopped.'), chat);
-        else if (ev.is_error) appendChat(turnError(limitText(ev.result) || (ev.errors || []).join('\n') || `Claude Code stopped (${ev.subtype}).`, chat), chat);
+        else if (ev.is_error) appendChat(turnError(limitText(ev.result) || (ev.errors || []).join('\n') || `Claude Code stopped (${ev.subtype}).`, chat, ev.result), chat);
         else {
           const secs = Math.round((ev.duration_ms || Date.now() - turn.started) / 1000);
           const denied = (ev.permission_denials || []).length;
-          appendChat(h('div', { class: 'turn-foot' }, `${secs}s · ${ev.num_turns || 1} step${ev.num_turns === 1 ? '' : 's'}${denied ? ` · ${denied} action${denied > 1 ? 's' : ''} denied` : ''}`), chat);
+          appendChat(turnFoot(chat, turn, `${secs}s · ${ev.num_turns || 1} step${ev.num_turns === 1 ? '' : 's'}${denied ? ` · ${denied} action${denied > 1 ? 's' : ''} denied` : ''}`), chat);
         }
       }
-      // Subagents still running in the background: Claude carries on when they finish.
-      if (turn && !turn.interrupted && !ev.is_error && runningInBackground(chat)) {
+      if (turn) chat.lastTurnText = (turn.replyTexts || []).map((b) => b.text).join('\n\n');
+      if (turn && turn.foot) {
+        turn.foot.reply = chat.lastTurnText;
+        if (!chat.lastTurnText.trim()) $('.reply-act', turn.foot).remove(); // nothing written to copy
+      }
+      // Subagents still running in the background: Claude carries on when they finish. A long run
+      // doesn't wait for them (an editor or server left running would hold it up for good).
+      if (turn && !turn.interrupted && !ev.is_error && runningInBackground(chat) && !chat.longRun) {
         chat.bgCarry = { planBuild: turn.planBuild };
         endTurn(chat);
         waitingForBackground(chat, true);
@@ -698,16 +935,40 @@ function handleEvent(chat, ev) {
       if (turn && turn.mode === 'debug' && !turn.interrupted && !ev.is_error) debugModeCard(chat, turn);
       if (turn && chat.opinion && !turn.interrupted && !ev.is_error) opinionDone(chat, turn);
       if (turn && turn.planBuild && !turn.interrupted) planBuildEnded(chat, turn.planBuild, ev.is_error);
+      else if (chat.planJob && chat.planJob.idle) chat.planJob.idle();
       if (turn && turn.mode === 'plan' && !turn.planShown && !turn.interrupted && !ev.is_error && agentOf(chat) !== 'claude') offerPlan(chat, turn);
       endTurn(chat);
+      // A message you sent mid-turn that the turn ended before taking in: Claude answers it now.
+      if (ev.steerNext) {
+        startBackgroundTurn(chat, true);
+        break;
+      }
       if (chat.pr && chat.pr.watch && chat.pr.watch.fixing) prTurnEnded(chat, ev.is_error || !turn || turn.interrupted);
-      if (chat.scheduled) scheduleDone(chat, ev.is_error);
+      if (chat.longRun) longRunTurnEnded(chat, turn, ev);
+      else if (chat.scheduled) scheduleDone(chat, ev.is_error);
       else if (!document.hasFocus()) {
         new Notification('Switchdesk', { body: `${agentLabel(chat)} finished: ${chat.title}` });
         desk.flashWindow();
       }
       break;
   }
+}
+
+// Under each finished reply: how long it took, and Copy and Retry, like Claude's app.
+function turnFoot(chat, turn, text) {
+  const foot = h('div', { class: 'turn-foot' }, h('span', { class: 'turn-stats' }, text));
+  const copy = h('button', { class: 'reply-act', title: 'Copy this reply' }, 'Copy');
+  copy.addEventListener('click', () =>
+    navigator.clipboard.writeText(foot.reply || '').then(() => {
+      copy.textContent = 'Copied';
+      setTimeout(() => (copy.textContent = 'Copy'), 1500);
+    })
+  );
+  const bubble = turn.bubble;
+  const retry = bubble ? h('button', { class: 'reply-act', title: 'Ask again for a new reply to this message', onclick: () => rewindTo(chat, bubble, { retry: true }) }, '↻ Retry') : null;
+  foot.append(h('span', { class: 'reply-acts' }, copy, retry));
+  turn.foot = foot;
+  return foot;
 }
 
 function handleStream(chat, turn, e) {
@@ -755,9 +1016,12 @@ function handleStream(chat, turn, e) {
         /* finalized by the full assistant message */
       }
     } else if (b && b.kind === 'thinking') {
-      $('summary', b.el).textContent = 'Thought for a moment';
+      // Thinking the model keeps to itself arrives with no words: nothing to show.
+      if (!b.text.trim()) b.el.remove();
+      else $('summary', b.el).textContent = 'Thought for a moment';
     } else if (b && b.kind === 'text') {
       renderMarkdown(b.el, b.text);
+      relinkMade(chat);
     }
   }
 }
@@ -767,7 +1031,9 @@ function handleAssistant(chat, turn, msg) {
   for (const b of msg.content || []) {
     if (b.type === 'tool_use') {
       turn.replyTexts = [];
-      if (turn.planBuild && b.name === 'TodoWrite' && b.input && Array.isArray(b.input.todos)) turn.planBuild.todos(b.input.todos);
+      // The plan's to-dos follow the agent's list, in the build and in any later turn of its chat.
+      const job = turn.planBuild || chat.planJob;
+      if (job && b.name === 'TodoWrite' && b.input && Array.isArray(b.input.todos)) job.todos(b.input.todos);
       if (turn.planBuild && b.name !== 'ExitPlanMode' && (EDIT_TOOLS.has(b.name) || /^(Bash|PowerShell|shell|execute|edit|write)/i.test(b.name))) turn.planBuild.started = true;
       if (HIDDEN_TOOLS.has(b.name)) continue;
       let row = turn.tools.get(b.id);
@@ -793,7 +1059,13 @@ function approvalKey(toolName, input) {
 
 
 // What "Always allow" saves for every agent: a command rule, or one of the broad switches.
-function sharedAllowRule(toolName, input) {
+function sharedAllowRule(toolName, input, suggested) {
+  if (isShell(toolName) && suggested) {
+    // Worked out by Switchdesk (permissions.js), which knows quotes, here-documents and risky programs.
+    if (!suggested.length) return { rules: [], label: '', done: '' };
+    const shown = suggested.map((r) => `"${r}"`).join(', ');
+    return { rules: suggested, label: `Always allow ${shown}`, done: `Every agent can now run ${shown} without asking` };
+  }
   if (isShell(toolName)) {
     // One rule per command in a chain, so "make && make test" is allowed next time as a whole.
     const parts = (input.command || '').split(/&&|\|\||[;|\n]/).map((p) => p.trim().replace(/^(sudo|env|time|nohup)\s+/, '')).filter(Boolean);
@@ -817,12 +1089,15 @@ function sharedAllowRule(toolName, input) {
 function handleApproval(req) {
   const chat = chatById(req.chatId);
   const answer = (decision) => desk.answerApproval(req.chatId, req.reqId, decision);
+  // In a browser, another screen may have the chat this one hasn't picked up yet: leave it to that one.
+  if (!chat && window.__sdWeb) return;
   if (!chat || !chat.turn) return answer({ behavior: 'deny', message: 'This chat is no longer active.' });
   const turn = chat.turn;
   const { toolName, input } = req;
   const allow = (updatedInput) => answer({ behavior: 'allow', updatedInput: updatedInput || input });
   const deny = (message) => answer({ behavior: 'deny', message: message || 'The user denied this action.' });
 
+  if (chat.longRun && longRunApproval(chat, req, allow, deny)) return;
   if (toolName === 'AskUserQuestion') return questionCard(chat, input, deny);
   if (turn.mode === 'ask') return deny("Ask mode is on, so nothing can be changed. Answer the user's question without modifying files or running commands that change anything.");
   if (toolName === 'ExitPlanMode') return planCard(chat, input, allow, deny);
@@ -862,14 +1137,34 @@ function handleApproval(req) {
     $('.actions', card).replaceChildren(h('span', { class: 'resolution' }, text));
   };
   // "Always allow" saves a Switchdesk rule, so every agent gets it, not just this one.
-  const shared = sharedAllowRule(toolName, input);
+  const shared = sharedAllowRule(toolName, input, req.allowRules);
   const alwaysLabel = shared.label;
+  // An always-ask rule asked: allowing the command's programs wouldn't stop it asking, so the
+  // choice is to stop asking about that rule.
+  const stopAsking = req.askRule
+    ? h(
+        'button',
+        {
+          class: 'btn small',
+          title: 'Removes it from "Always ask first" in Settings → Permissions',
+          onclick: async () => {
+            const pol = { ...(state.settings.permissions || {}) };
+            const ask = (pol.ask || ASK_DEFAULTS).filter((r) => r !== req.askRule);
+            state.settings = await desk.setSettings({ permissions: { ...pol, ask } });
+            allow();
+            resolve(`Allowed. Switchdesk won't ask about "${req.askRule}" again (Settings → Permissions).`);
+          },
+        },
+        `Allow, and stop asking about "${req.askRule}"`
+      )
+    : null;
   card.append(
     h(
       'div',
       { class: 'actions' },
       h('button', { class: 'btn small primary', onclick: () => (allow(), resolve('Allowed')) }, 'Allow'),
-      h(
+      stopAsking,
+      req.askRule || !alwaysLabel ? null : h(
         'button',
         {
           class: 'btn small',
@@ -932,11 +1227,14 @@ function offerPlan(chat, turn) {
   if (!doc && (reply.length < 200 || !/^\s*(#{1,4}\s|\d+[.)]\s|[-*]\s)/m.test(reply))) return;
   const plan = doc ? doc.text : reply;
   const where = doc && doc.path ? ` (it's also saved at ${doc.path})` : '';
-  planCard(chat, { plan, path: doc && doc.path }, (input, job) => ((chat.planBuildNext = job), send(`Build this plan now${where}. Follow it step by step${input.plan !== plan ? '; I edited it, so this version is the one to follow' : ''}:\n\n${input.plan}`, 'agent', 'Build the plan', chat)), (message) => send(message, 'plan', 'Keep planning', chat), turn);
+  planCard(chat, { plan, path: doc && doc.path }, (input, job) => ((chat.planBuildNext = job), send(`Build this plan now${where}. Follow it step by step${input.plan !== plan ? '; I edited it, so this version is the one to follow' : ''}. ${PLAN_TRACK}\n\n${input.plan}`, 'agent', 'Build the plan', chat)), (message) => send(message, 'plan', 'Keep planning', chat), turn);
 }
 
 // A turn that was meant to build a plan ended. If the agent stopped before changing anything
 // (usually to ask something), say so where you're looking, so it doesn't look like Build did nothing.
+// So the plan's to-dos tick off one by one, and only when they're really done.
+const PLAN_TRACK = "Keep a to-do list with the plan's to-dos, worded as they are in the plan. Mark each one done only once it is actually finished, and leave any you don't get to in this turn as not done.";
+
 function planBuildEnded(chat, build, failed) {
   if (build.started) return build.say('Built. The changes are in the chat.', 'built');
   if (failed) return build.say('Approved, but the build stopped with an error. See the chat.', 'error');
@@ -987,18 +1285,20 @@ function planCard(chat, input, allow, deny, turnArg) {
     if (turn) turn.autoEdits = true; // Approving a plan works like Agent mode from here on.
     // Show the build in the chat it belongs to, so it's clear the click did something.
     if (chat.id !== activeChatId) switchChat(chat.id);
-    const job = { started: false, todos: (list) => doc.todos(list), say: (text, status) => (doc.resolve(text, status), $('.resolution', card) && ($('.resolution', card).textContent = text)) };
+    const job = { started: false, todos: (list) => doc.todos(list), idle: () => doc.idle(), say: (text, status) => (doc.resolve(text, status), $('.resolution', card) && ($('.resolution', card).textContent = text)) };
     // The agent's turn ended before you chose (it was stopped, or the request was dropped), so
     // there's nobody waiting for the approval: ask for the build as a new message instead.
     const stale = !turnArg && turn && chat.turn !== turn;
     if (stale) {
       chat.planBuildNext = job;
-      send(`Build this plan now. Follow it step by step${edited !== plan ? '; I edited it, so this version is the one to follow' : ''}:\n\n${edited}`, 'agent', 'Build the plan', chat);
+      send(`Build this plan now. Follow it step by step${edited !== plan ? '; I edited it, so this version is the one to follow' : ''}. ${PLAN_TRACK}\n\n${edited}`, 'agent', 'Build the plan', chat);
     } else {
       if (!turnArg && turn) {
         turn.planBuild = job;
+        chat.planJob = job;
         appendChat(h('div', { class: 'notice plan-go' }, `◆ Plan approved. ${agentLabel(chat)} is building it.`), chat);
       }
+      chat.planJob = job;
       allow({ ...input, plan: edited }, job);
       if (followUp && edited !== plan) send(`I edited the plan before approving it. Follow this version:\n\n${edited}`, 'agent', 'Use my edits to the plan', chat);
     }
@@ -1046,37 +1346,60 @@ function planCard(chat, input, allow, deny, turnArg) {
   notifyAttention(chat);
 }
 
+// Claude's AskUserQuestion: each question with its options and what each one means, so the
+// choice makes sense without hovering. multiSelect questions take several.
 function questionCard(chat, input, deny) {
   const questions = input.questions || [];
-  const answers = new Map();
-  const card = h('div', { class: 'card approval' }, h('h4', {}, 'Claude has a question'));
+  const answers = new Map(); // question -> Set of chosen labels
+  const typed = new Map(); // question -> what you typed instead
+  const card = h('div', { class: 'card approval question' }, h('h4', {}, `${agentLabel(chat)} has ${questions.length > 1 ? 'some questions' : 'a question'}`));
   for (const q of questions) {
-    const other = h('input', { type: 'text', placeholder: 'Or type an answer' });
-    other.addEventListener('input', () => answers.set(q.question, other.value));
+    const picked = new Set();
+    answers.set(q.question, picked);
+    const other = h('input', { type: 'text', placeholder: q.multiSelect ? 'Or add your own answer' : 'Or type your own answer' });
+    other.addEventListener('input', () => typed.set(q.question, other.value.trim()));
     const opts = (q.options || []).map((o) =>
       h(
         'button',
         {
-          class: 'btn small',
-          title: o.description || '',
+          class: 'q-option',
           onclick: (e) => {
-            answers.set(q.question, o.label);
-            for (const b of e.target.parentElement.querySelectorAll('button')) b.classList.remove('primary');
-            e.target.classList.add('primary');
+            const btn = e.currentTarget;
+            if (q.multiSelect) picked.has(o.label) ? picked.delete(o.label) : picked.add(o.label);
+            else {
+              picked.clear();
+              picked.add(o.label);
+              for (const b of btn.parentElement.querySelectorAll('.q-option')) b.classList.remove('chosen');
+            }
+            btn.classList.toggle('chosen', picked.has(o.label));
           },
         },
-        o.label
+        h('b', {}, o.label),
+        o.description ? h('span', { class: 'q-desc' }, o.description) : null
       )
     );
-    card.append(h('div', { style: 'margin:6px 0' }, h('div', {}, q.question), h('div', { class: 'actions', style: 'margin-top:6px' }, ...opts), other));
+    card.append(
+      h(
+        'div',
+        { class: 'q-block' },
+        q.header ? h('div', { class: 'q-header' }, q.header) : null,
+        h('div', { class: 'q-text' }, q.question),
+        q.multiSelect ? h('div', { class: 'muted small' }, 'Pick any that apply.') : null,
+        h('div', { class: 'q-options' }, ...opts),
+        other
+      )
+    );
   }
   const submit = h('button', { class: 'btn small primary' }, 'Answer');
   submit.addEventListener('click', () => {
-    const text = [...answers].map(([q, a]) => `"${q}" → ${a}`).join('\n');
+    const lines = questions.map((q) => {
+      const a = [...answers.get(q.question), ...(typed.get(q.question) ? [typed.get(q.question)] : [])];
+      return [q, a.length ? a.join(', ') : '(no answer)'];
+    });
     // The answer goes back as the tool's result message, which Claude reads.
-    deny(`The user answered your question${questions.length > 1 ? 's' : ''}:\n${text || '(no answer)'}`);
+    deny(`The user answered your question${questions.length > 1 ? 's' : ''}:\n${lines.map(([q, a]) => `"${q.question}" → ${a}`).join('\n')}`);
     card.classList.add('resolved');
-    submit.replaceWith(h('span', { class: 'resolution' }, 'Answered'));
+    submit.replaceWith(h('span', { class: 'resolution' }, `Answered: ${lines.map(([, a]) => a).join(' · ')}`));
   });
   card.append(h('div', { class: 'actions' }, submit));
   appendChat(card, chat);
@@ -1202,6 +1525,11 @@ function changesCard(chat, turnId, changes) {
   card.undo = undo;
   // What this chat has made or changed, for the Desk view's panel. The latest change to a file wins.
   for (const c of changes) if (!c.worktree) chat.outputs.delete(c.rel), chat.outputs.set(c.rel, c);
+  // Something new to show: the panel comes back if you'd closed it, and shows the newest file.
+  if (changes.some((c) => !c.worktree && !c.undone)) {
+    chat.outputsHidden = false;
+    if (deskOut.chat === chat) deskOut.rel = null;
+  }
   renderDeskOutputs();
   changeCards.set(turnId, card);
   appendChat(card, chat);
@@ -1216,8 +1544,10 @@ function changesCard(chat, turnId, changes) {
 // conversation that's given the one up to here), the message goes back in the box to edit, and the
 // files can go back to how they were before it.
 
-async function rewindTo(chat, bubble) {
-  if (chat.busy) return toast(`Wait for ${agentLabel(chat)} to finish, or stop it, before rewinding.`);
+// Retry is the same, except the message is sent again straight away instead of going back in the
+// box. It only asks first when there's something to decide (later messages, or files to put back).
+async function rewindTo(chat, bubble, { retry = false } = {}) {
+  if (chat.busy) return toast(`Wait for ${agentLabel(chat)} to finish, or stop it, before ${retry ? 'trying again' : 'rewinding'}.`);
   const forks = agentOf(chat) === 'claude';
   const all = [...chat.el.querySelectorAll('.msg-user')];
   const from = all.slice(all.indexOf(bubble));
@@ -1225,29 +1555,7 @@ async function rewindTo(chat, bubble) {
   const files = bubble.rw.turnId ? await desk.rewindFiles(turnIds) : { available: false, files: [] };
   const restore = h('input', { type: 'checkbox', checked: files.files.length > 0 });
   const later = from.length - 1;
-  const content = [
-    h('h3', {}, 'Rewind to this message?'),
-    h(
-      'p',
-      { class: 'muted' },
-      `The conversation goes back to just before this message${later ? `, along with ${later === 1 ? 'the message' : `the ${later} messages`} after it` : ''}, and the message is put back in the box so you can change it and send again. ${forks ? 'The original conversation stays in History.' : `${agentLabel(chat)} starts a new conversation that carries on from here.`}`
-    ),
-  ];
-  if (files.files.length)
-    content.push(
-      h('label', { class: 'rewind-files' }, restore, ` Also put back ${files.files.length} file${files.files.length > 1 ? 's' : ''} as they were before this message`),
-      h('div', { class: 'rewind-list' }, ...files.files.slice(0, 12).map((f) => h('div', {}, f)), files.files.length > 12 ? h('div', {}, `and ${files.files.length - 12} more`) : null)
-    );
-  else if (!files.available)
-    content.push(h('p', { class: 'muted small' }, 'Files can only be rewound for messages sent since Switchdesk was opened, so only the conversation will rewind.'));
-  else content.push(h('p', { class: 'muted small' }, 'No files have changed since this message.'));
-  const go = h('button', { class: 'btn primary' }, 'Rewind');
-  const cancel = h('button', { class: 'btn' }, 'Cancel');
-  const close = modal([h('div', { class: 'body' }, ...content), h('div', { class: 'foot' }, cancel, go)]);
-  cancel.addEventListener('click', close);
-  go.focus();
-  go.addEventListener('click', async () => {
-    close();
+  const apply = async () => {
     if (restore.checked && files.files.length) {
       await desk.rewindApply(turnIds);
       dropReviews(files.files);
@@ -1270,18 +1578,48 @@ async function rewindTo(chat, bubble) {
     // Other agents can't fork a conversation, so the new one is given what's left of this one.
     if (!forks) chat.handoff = handoffNote(chat, `The user rewound this conversation to an earlier point and is carrying on from there. Here it is up to that point. Anything after it was undone, so ignore what you remember of it. The files are as they are now.`) || null;
     if (!chat.el.children.length) chat.el.append(emptyState());
+    renderTree();
+    if (retry) return send(bubble.rw.text || '', MODES.includes(bubble.rw.mode) ? bubble.rw.mode : chat.lastMode || 'agent', undefined, chat);
     const input = $('#input');
     input.value = bubble.rw.text || '';
     autoGrow();
     input.focus();
-    renderTree();
     toast(restore.checked && files.files.length ? 'Rewound the conversation and files.' : 'Rewound the conversation.');
+  };
+  if (retry && !later && !files.files.length) return apply();
+  const content = [
+    h('h3', {}, retry ? 'Try this message again?' : 'Rewind to this message?'),
+    h(
+      'p',
+      { class: 'muted' },
+      retry
+        ? `${agentLabel(chat)} answers this message again from scratch${later ? `, and ${later === 1 ? 'the message' : `the ${later} messages`} after it ${later === 1 ? 'goes' : 'go'} too` : ''}. ${forks ? 'The original reply stays in History.' : ''}`
+        : `The conversation goes back to just before this message${later ? `, along with ${later === 1 ? 'the message' : `the ${later} messages`} after it` : ''}, and the message is put back in the box so you can change it and send again. ${forks ? 'The original conversation stays in History.' : `${agentLabel(chat)} starts a new conversation that carries on from here.`}`
+    ),
+  ];
+  if (files.files.length)
+    content.push(
+      h('label', { class: 'rewind-files' }, restore, ` Also put back ${files.files.length} file${files.files.length > 1 ? 's' : ''} as they were before this message`),
+      h('div', { class: 'rewind-list' }, ...files.files.slice(0, 12).map((f) => h('div', {}, f)), files.files.length > 12 ? h('div', {}, `and ${files.files.length - 12} more`) : null)
+    );
+  else if (!files.available)
+    content.push(h('p', { class: 'muted small' }, 'Files can only be rewound for messages sent since Switchdesk was opened, so only the conversation will rewind.'));
+  else content.push(h('p', { class: 'muted small' }, 'No files have changed since this message.'));
+  const go = h('button', { class: 'btn primary' }, retry ? 'Try again' : 'Rewind');
+  const cancel = h('button', { class: 'btn' }, 'Cancel');
+  const close = modal([h('div', { class: 'body' }, ...content), h('div', { class: 'foot' }, cancel, go)]);
+  cancel.addEventListener('click', close);
+  go.focus();
+  go.addEventListener('click', () => {
+    close();
+    apply();
   });
 }
 
 // ------------------------------------------------------------------ composer
 
 function setMode(mode) {
+  if (!MODES.includes(mode)) mode = 'agent'; // Auto, from before it was folded into Agent
   state.mode = mode;
   const btn = $('#mode-btn');
   btn.dataset.mode = mode;
@@ -1293,9 +1631,20 @@ function setMode(mode) {
 function setRunning(running) {
   const input = $('#input');
   if (!input.dataset.placeholder) input.dataset.placeholder = input.placeholder;
-  input.placeholder = running ? 'Claude is working. Enter queues a message; Enter again (empty box) sends it now.' : input.dataset.placeholder;
+  input.placeholder = running
+    ? steersHere() && agentOf(activeChat()) === 'claude'
+      ? `Claude is working. Send a message to steer it, or ${ALT_KEY}+Enter to start it in a new chat.`
+      : steersHere()
+        ? `${agentLabel(activeChat())} is working. Sending a message stops it and sends yours.`
+        : inDesk()
+          ? `${agentLabel(activeChat())} is working. Enter queues a message, or ${ALT_KEY}+Enter starts it in a new chat.`
+          : 'Claude is working. Enter queues a message; Enter again (empty box) sends it now.'
+    : input.dataset.placeholder;
   updateSendButton();
 }
+
+// Desk steers a running turn with what you send, unless Settings → General has it queue (as Code does).
+const steersHere = () => inDesk() && !(state.settings && state.settings.steerMessages === false);
 
 // While Claude works the button is Stop, unless there's something typed (then it queues it).
 function updateSendButton() {
@@ -1304,11 +1653,13 @@ function updateSendButton() {
   const typed = !!$('#input').value.trim() || state.chips.length > 0;
   const stopping = busy && !typed;
   btn.classList.toggle('stop', stopping);
-  btn.title = stopping ? 'Stop' : busy ? 'Queue this message (Enter)' : 'Send (Enter)';
+  btn.title = stopping ? 'Stop' : busy ? (steersHere() ? 'Send now: Claude takes it in as it works (Enter)' : 'Queue this message (Enter)') : 'Send (Enter)';
+  // Desk: while Claude works, what you type can go to a chat of its own instead.
+  $('#spin-btn').classList.toggle('hidden', !(busy && typed && inDesk()));
 }
 
 // Plans end with their steps as a checklist, which the plan tab shows as its to-do list.
-const PLAN_TODOS = '\n\n[When you write the plan, end it with a "## To-dos" section: a short "- [ ] …" checklist of the concrete steps, one line each.]';
+const PLAN_TODOS = '\n\n[When you write the plan, end it with a "## To-dos" section: a short "- [ ] …" checklist of the concrete steps, one line each. When you build it, keep your to-do list worded the same way, and mark each one done only once it is actually finished.]';
 
 function buildPrompt(text) {
   const code = state.chips.filter((c) => c.kind !== 'image');
@@ -1317,7 +1668,7 @@ function buildPrompt(text) {
   return `${ctx}\n\n${text}`;
 }
 
-async function send(textOverride, modeOverride, display, target) {
+async function send(textOverride, modeOverride, display, target, { steer: steerOk = false } = {}) {
   const chat = target || activeChat();
   if (!chat) return;
   if (agentOf(chat) === 'claude') {
@@ -1366,7 +1717,13 @@ async function send(textOverride, modeOverride, display, target) {
       prompt = buildPrompt(body);
     }
   }
+  // Desk: a message you send while Claude works steers the running turn instead of waiting for
+  // it (Code queues it, as before, and so does Desk with steering off in Settings). Commands, and
+  // the app's own follow-ups, still wait their turn.
+  const steering = chat.busy && steersHere() && (!textOverride || steerOk) && !slash;
   if (asTyped) prompt = text;
+  // A steer is part of the running turn, so it goes as written, in that turn's mode.
+  else if (steering);
   else if (mode === 'ask') prompt = ASK_PREFIX + prompt;
   else if (mode === 'plan') prompt += PLAN_TODOS;
   else if (mode === 'debug') prompt = await debugModePrompt(chat, prompt);
@@ -1387,6 +1744,7 @@ async function send(textOverride, modeOverride, display, target) {
     { type: 'text', text: prompt },
   ];
   const item = { content, shown, mode, images, compact, rwText: textOverride ? display || text : text };
+  if (steering) return steer(chat, item);
   // While Claude is working, new messages wait their turn.
   if (chat.busy) {
     chat.queue.push(item);
@@ -1480,6 +1838,86 @@ function runQueue(chat) {
   if (chat.id === activeChatId) renderQueue();
 }
 
+// ------------------------------------------------------------------ steering (Desk)
+//
+// A message sent while Claude works goes into the running turn: Claude Code takes it in at its next
+// step and adjusts course (or, if the turn ends first, answers it straight after). Claude can also
+// move an unrelated ask into a chat of its own (start_parallel_chat, spinOffFromAgent). Agents that
+// can't be steered are stopped and given the message straight away, as Send now does in Code.
+async function steer(chat, item) {
+  if (agentOf(chat) !== 'claude' || !chat.turn) {
+    chat.queue.unshift(item);
+    return sendNow(chat, 0);
+  }
+  const bubble = appendChat(steerBubble(item.shown, item.images), chat);
+  scrollChat(chat, true);
+  if (chat.id === activeChatId) updateSendButton(); // the box is empty again: back to Stop
+  (chat.steering = chat.steering || []).push(bubble);
+  const r = await desk.chatSteer(chat.id, { content: item.content }).catch(() => null);
+  if (r && r.steered) return;
+  // The turn ended (or Claude Code restarted) before it got there: send it the usual way.
+  bubble.remove();
+  chat.steering = chat.steering.filter((b) => b !== bubble);
+  if (chat.busy) chat.queue.push(item), renderQueue();
+  else dispatch(chat, item);
+}
+
+function steerBubble(shown, images, seen) {
+  return h(
+    'div',
+    { class: `msg-user steer${seen ? '' : ' pending'}` },
+    shown,
+    images && images.length ? h('div', { class: 'msg-images' }, ...images.map((im) => h('img', { src: `data:${im.mediaType};base64,${im.data}` }))) : null,
+    h('div', { class: 'steer-tag' }, seen ? 'Sent while Claude was working' : 'Claude will see this at its next step')
+  );
+}
+
+function steerTakenIn(chat) {
+  const bubble = (chat.steering || []).shift();
+  if (!bubble) return;
+  bubble.classList.remove('pending');
+  $('.steer-tag', bubble).textContent = 'Sent while Claude was working';
+}
+
+// The chat box's message, in a new chat of its own that runs alongside this one (Alt+Enter, or the
+// button by Send while Claude works). You stay where you are; a note links to the new chat.
+async function spinOff() {
+  const from = activeChat();
+  if (!from || !inDesk() || (!$('#input').value.trim() && !state.chips.length)) return;
+  const chat = newChatLike(from);
+  const sent = send(undefined, undefined, undefined, chat); // takes the box's message straight away
+  switchChat(from.id);
+  spunOffNote(from, chat);
+  $('#input').focus();
+  await sent;
+}
+
+// Claude moving an unrelated ask into its own chat (the start_parallel_chat tool).
+async function spinOffFromAgent({ prompt, title }, fromId) {
+  if (!inDesk()) return { error: "Separate chats can only be started from Switchdesk's Desk view. Do the task here instead." };
+  if (!String(prompt || '').trim()) return { error: 'Give the prompt for the new chat.' };
+  const from = chatById(fromId) || activeChat();
+  const keep = activeChatId;
+  const chat = newChatLike(from);
+  if (title) chat.title = String(title).slice(0, 60);
+  const mode = from && MODES.includes(from.lastMode) ? from.lastMode : 'agent';
+  const sent = send(String(prompt), mode, String(prompt), chat);
+  if (keep && chatById(keep)) switchChat(keep);
+  if (from) spunOffNote(from, chat);
+  await sent;
+  return { text: `Started "${chat.title}" in its own chat. It runs alongside this one, and the user can open it from the chat list.` };
+}
+
+function newChatLike(from) {
+  const chat = createChat();
+  if (from) Object.assign(chat, { agent: from.agent, account: from.account, auto: from.auto });
+  return chat;
+}
+
+function spunOffNote(from, chat) {
+  appendChat(h('div', { class: 'notice spun-off' }, 'Started in its own chat: ', h('a', { href: '#', onclick: (e) => (e.preventDefault(), chatById(chat.id) && switchChat(chat.id)) }, chat.title)), from);
+}
+
 function stop() {
   const chat = activeChat();
   if (!chat || !chat.busy) return;
@@ -1492,16 +1930,19 @@ desk.onChatEvent(({ chatId, ev }) => {
   if (chat) handleEvent(chat, ev);
 });
 
-desk.onChatTurnEnd(async ({ chatId, turnId, changes }) => {
+desk.onChatTurnEnd(async ({ chatId, turnId, changes, made }) => {
   const chat = chatById(chatId);
   if (chat && chat.worktree) {
     // Changes made in the chat's own copy: shown in its card, reviewed when merged.
     for (const c of changes || []) c.worktree = true;
     if (changes && changes.length) changesCard(chat, turnId, changes);
+    noteMade(chat, [], made);
     refreshWorktree(chat);
     return;
   }
   if (chat && changes && changes.length) changesCard(chat, turnId, changes);
+  // What it made for you (documents, exports, wherever they were saved), as cards (deskview.js).
+  if (chat) noteMade(chat, changes, made);
   if (changes && changes.length) addReviews(changes);
   await reloadOpenFiles();
   refreshFiles();
@@ -1513,9 +1954,12 @@ desk.onChatExit(({ chatId, code, stderr }) => {
   const chat = chatById(chatId);
   if (!chat) return;
   if (chat.busy) {
+    const turn = chat.turn;
+    const error = `Claude Code stopped unexpectedly (code ${code}).\n${(stderr || '').trim().slice(-1500)}`.trim();
     if (chat.turn && chat.turn.interrupted) appendChat(h('div', { class: 'notice' }, chat.turn.forQueued ? 'Interrupted to send your new message.' : 'Stopped.'), chat);
-    else appendChat(turnError(`Claude Code stopped unexpectedly (code ${code}).\n${(stderr || '').trim().slice(-1500)}`.trim(), chat), chat);
+    else appendChat(turnError(error, chat), chat);
     endTurn(chat);
+    if (chat.longRun) longRunTurnEnded(chat, turn, { is_error: !(turn && turn.interrupted), result: error });
   }
 });
 

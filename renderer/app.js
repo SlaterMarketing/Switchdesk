@@ -17,10 +17,11 @@ const h = (tag, attrs = {}, ...children) => {
 
 const isMac = desk.platform === 'darwin';
 if (isMac) document.body.classList.add('mac');
-const MODES = ['ask', 'plan', 'agent', 'debug', 'auto'];
+// Auto mode was folded into Agent: Settings → Permissions decides what asks first, in one place.
+const MODES = ['ask', 'plan', 'agent', 'debug'];
 const MODE_LABEL = { ask: 'Ask', plan: 'Plan', agent: 'Agent', debug: 'Debug', auto: 'Auto' };
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-const HIDDEN_TOOLS = new Set(['ToolSearch']); // internal plumbing, not worth a row
+const HIDDEN_TOOLS = new Set(['ToolSearch', 'AskUserQuestion']); // plumbing, or shown as its own card
 
 const state = {
   settings: {},
@@ -182,7 +183,7 @@ function renderTabs() {
           onclick: () => activateTab(t.id),
           onauxclick: (e) => e.button === 1 && closeTab(t.id),
         },
-        t.kind === 'diff' ? h('span', { class: 'badge' }, 'Δ') : t.kind === 'preview' ? h('span', { class: 'badge' }, '◉') : t.kind === 'plan' ? h('span', { class: 'badge' }, '◆') : t.kind === 'pr' ? h('span', { class: 'badge' }, '⇅') : t.kind === 'board' ? h('span', { class: 'badge' }, '▦') : null,
+        t.kind === 'diff' ? h('span', { class: 'badge' }, 'Δ') : t.kind === 'preview' ? h('span', { class: 'badge' }, '◉') : t.kind === 'plan' ? h('span', { class: 'badge' }, '◆') : t.kind === 'pr' ? h('span', { class: 'badge' }, '⇅') : t.kind === 'board' ? h('span', { class: 'badge' }, '▦') : t.kind === 'run' ? h('span', { class: 'badge' }, '🌙') : null,
         t.rel.split('/').pop(),
         h('button', { class: 'close', onclick: (e) => (e.stopPropagation(), closeTab(t.id)) }, '×')
       )
@@ -212,6 +213,7 @@ function activateTab(id) {
   showNotebook(t);
   showPr(t);
   showBoard(t);
+  showRunPage(t);
   if (t && (t.kind === 'file' || t.kind === 'plan')) {
     editor.setModel(t.model);
     if (t.viewState) editor.restoreViewState(t.viewState);
@@ -239,6 +241,7 @@ function closeTab(id) {
   else if (t.kind === 'preview') $('#preview').classList.add('hidden');
   else if (t.kind === 'pr') showPr(null);
   else if (t.kind === 'board') showBoard(null);
+  else if (t.kind === 'run') showRunPage(null);
   else {
     t.original.dispose();
     t.modified.dispose();
@@ -256,6 +259,7 @@ function closeTab(id) {
       showNotebook(null);
       showPr(null);
       showBoard(null);
+      showRunPage(null);
     }
   }
   renderTabs();
@@ -465,6 +469,9 @@ async function setFolder(info) {
   if (!info) return;
   // The folder is already open in another window, which has come to the front.
   if (info.elsewhere) return toast(`${info.name} is open in another window.`);
+  // Chats started with no folder open carry on in the folder: the agent gets the conversation so
+  // far with the next message, since its old conversation belongs to the folder-less one.
+  const carry = !state.folder ? chats.filter((c) => !isPristine(c) && handOverInPlace(c, `This conversation started before a folder was open. The user has now opened ${info.name} (${info.root}), and you're carrying on there. Here's the conversation so far.`, `Carrying on in ${info.name}. ${agentLabel(c)} gets the conversation so far with your next message.`)) : [];
   restoringWorkspace = true;
   try {
     state.folder = info;
@@ -478,6 +485,15 @@ async function setFolder(info) {
     closeAllChats();
     await loadAccounts(); // the folder may use a different account
     await restoreWorkspace(info.key || info.root);
+    if (carry.length) {
+      for (const c of [...chats]) if (isPristine(c)) (c.el.remove(), chats.splice(chats.indexOf(c), 1));
+      for (const c of carry) {
+        chats.push(c);
+        $('#messages-host').append(c.el);
+      }
+      switchChat(carry[carry.length - 1].id);
+      renderChatTabs();
+    }
     schedulesFolderOpened();
     githubFolderOpened();
   } finally {
@@ -558,7 +574,7 @@ async function saveWorkspace() {
     side: side.rel || null,
     panel: state.sidePanel || 'explorer',
     draft: $('#input').value.slice(0, 20000),
-    chats: chats.filter((c) => c.sessionId && !(c.worktree && c.worktree.removed)).map((c) => ({ sessionId: c.sessionId, title: c.title, worktree: c.worktree || undefined, account: c.account || undefined, agent: c.agent || undefined, agentAccount: c.agentAccount || undefined, auto: c.auto || undefined, compare: c.compare || undefined, comparePrompt: (c.compare && (compareGroups.get(c.compare) || {}).prompt) || undefined, merged: c.merged || undefined, pr: c.pr || undefined, issue: c.issue || undefined })),
+    chats: chats.filter((c) => c.sessionId && !(c.worktree && c.worktree.removed)).map((c) => ({ sessionId: c.sessionId, title: c.title, worktree: c.worktree || undefined, account: c.account || undefined, agent: c.agent || undefined, agentAccount: c.agentAccount || undefined, auto: c.auto || undefined, compare: c.compare || undefined, comparePrompt: (c.compare && (compareGroups.get(c.compare) || {}).prompt) || undefined, merged: c.merged || undefined, pr: c.pr || undefined, issue: c.issue || undefined, longRun: c.longRun || undefined })),
     activeChat: activeChat()?.sessionId || null,
     plans: planSnapshot(),
     planActive: !!(t && t.kind === 'plan'),
@@ -586,6 +602,8 @@ async function restoreWorkspace(root) {
       if (own) Object.assign(own, { pr: c.pr || null, issue: c.issue || null });
       const auto = c.auto && chats.find((x) => x.sessionId === c.sessionId);
       if (auto) auto.auto = true;
+      const run = c.longRun && chats.find((x) => x.sessionId === c.sessionId);
+      if (run) (run.longRun = c.longRun), longRunRestored(run);
       // Chats that were compared still show their bar together.
       const chat = c.compare && chats.find((x) => x.sessionId === c.sessionId);
       if (chat) {
@@ -646,6 +664,22 @@ function renderMarkdown(el, text) {
       const id = (monaco.languages.getLanguages().find((l) => l.id === lang || (l.aliases || []).map((a) => a.toLowerCase()).includes(lang.toLowerCase())) || {}).id;
       if (id) monaco.editor.colorize(code.textContent, id, {}).then((html) => (code.innerHTML = DOMPurify.sanitize(html)));
     }
+  }
+  // A Copy button on every code block, as in Claude's app.
+  for (const pre of el.querySelectorAll('pre')) {
+    const btn = document.createElement('button');
+    btn.className = 'code-copy';
+    btn.title = 'Copy';
+    btn.textContent = 'Copy';
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const code = pre.querySelector('code') || pre;
+      navigator.clipboard.writeText(code.textContent).then(() => {
+        btn.textContent = 'Copied';
+        setTimeout(() => (btn.textContent = 'Copy'), 1500);
+      });
+    });
+    pre.append(btn);
   }
   // Make inline `path/to/file.ts:12` mentions clickable.
   for (const code of el.querySelectorAll(':not(pre) > code')) {
@@ -914,6 +948,7 @@ async function checkCli({ showSetupIfNeeded = false } = {}) {
       multiAccount() ? ` · ${accountName(acct.folderAccount)}${s.auth && s.auth.email ? ` (${s.auth.email})` : ''}` : ''
     );
   renderAccountPill();
+  if (typeof renderDeskAccount === 'function') renderDeskAccount();
   el.style.cursor = signedIn ? 'default' : 'pointer';
   $('#cli-check').textContent = '';
   if (showSetupIfNeeded && !signedIn) setupIfNoAgent();
@@ -1053,6 +1088,20 @@ async function showSetup() {
   render();
 }
 
+// A composer menu opens from its button's left edge; slide it left (and narrow it) so it
+// never runs past the chat panel or the window when the panel is narrow
+function keepInside(menu) {
+  menu.style.marginLeft = '';
+  menu.style.maxWidth = '';
+  if (menu.classList.contains('hidden')) return;
+  const box = (menu.closest('#composer') || document.body).getBoundingClientRect();
+  const left = Math.max(0, box.left) + 4, right = Math.min(innerWidth, box.right) - 4;
+  menu.style.maxWidth = `${Math.max(160, right - left)}px`;
+  const r = menu.getBoundingClientRect();
+  const shift = Math.min(r.right - right, r.left - left);
+  if (shift > 0) menu.style.marginLeft = `${-shift}px`;
+}
+
 // ------------------------------------------------------------------ wiring
 
 function wire() {
@@ -1083,7 +1132,7 @@ function wire() {
 
   const modeBtn = $('#mode-btn');
   const modeMenu = $('#mode-menu');
-  modeBtn.addEventListener('click', () => modeMenu.classList.toggle('hidden'));
+  modeBtn.addEventListener('click', () => (modeMenu.classList.toggle('hidden'), keepInside(modeMenu)));
   for (const b of modeMenu.querySelectorAll('button')) b.addEventListener('click', () => (setMode(b.dataset.mode), modeMenu.classList.add('hidden')));
   document.addEventListener('mousedown', (e) => {
     if (!e.target.closest('.mode-wrap')) modeMenu.classList.add('hidden');
@@ -1099,6 +1148,11 @@ function wire() {
       if (e.key === 'Enter' || e.key === 'Tab') return e.preventDefault(), pickMention(mention.items[mention.index]);
       if (e.key === 'Escape') return (mention = null), $('#mention-popup').classList.add('hidden');
     }
+    // Desk: Alt+Enter starts the message in a new chat, alongside this one.
+    if (e.key === 'Enter' && e.altKey && !e.isComposing && document.body.classList.contains('desk')) {
+      e.preventDefault();
+      return spinOff();
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
@@ -1109,6 +1163,7 @@ function wire() {
     }
   });
   $('#send-btn').addEventListener('click', () => ($('#send-btn').classList.contains('stop') ? stop() : send()));
+  $('#spin-btn').addEventListener('click', spinOff);
   $('#input').addEventListener('input', updateSendButton);
   // The "no choice" entry reads Model / Effort in the chat box, and Default in the open list.
   for (const [id, name] of [['#model-select', 'Model'], ['#effort-select', 'Effort']]) {
@@ -1130,7 +1185,7 @@ function wire() {
     else if (cmd === 'quick-open') quickOpen();
     else if (cmd === 'new-chat') newChat();
     else if (cmd === 'add-selection') addSelectionToChat();
-    else if (cmd === 'inline-edit') inlineEdit();
+    else if (cmd === 'inline-edit') document.body.classList.contains('desk') && !$('#workbench').classList.contains('peek') ? searchChats() : inlineEdit();
     else if (cmd === 'cycle-mode') setMode(MODES[(MODES.indexOf(state.mode) + 1) % MODES.length]);
     else if (cmd === 'toggle-sidebar') $('#workbench').classList.toggle('no-sidebar');
     else if (cmd === 'toggle-view') toggleView();
@@ -1202,6 +1257,8 @@ function wire() {
       const which = r.dataset.resize;
       const move = (ev) => {
         if (which === 'sidebar') document.documentElement.style.setProperty('--sidebar-w', Math.max(160, Math.min(520, ev.clientX)) + 'px');
+        // In Desk the chat is in the middle and what's open beside it is on the right.
+        else if (document.body.classList.contains('desk')) document.documentElement.style.setProperty('--desk-side-w', Math.max(320, Math.min(window.innerWidth - 480, window.innerWidth - ev.clientX)) + 'px');
         else document.documentElement.style.setProperty('--chat-w', Math.max(320, Math.min(900, window.innerWidth - ev.clientX)) + 'px');
       };
       const up = () => {

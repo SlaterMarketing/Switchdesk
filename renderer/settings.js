@@ -18,6 +18,8 @@ const SETTINGS_SECTIONS = [
   ['keyboard', 'Keyboard'],
   ['usage', 'Usage'],
   ['phone', 'Phone'],
+  ['servers', 'Servers'],
+  ['apps', 'Other apps'],
   ['about', 'About'],
 ];
 
@@ -40,7 +42,7 @@ function openSettings(section = 'general') {
     if (focus) id = 'agents';
     nav.replaceChildren(...SETTINGS_SECTIONS.map(([k, label]) => h('button', { class: k === id ? 'active' : '', 'data-section': k, onclick: () => show(k) }, label)));
     body.replaceChildren(h('div', { class: 'muted small' }, 'Loading…'));
-    const render = { general: settingsGeneral, agents: settingsAgents, instructions: settingsInstructions, permissions: settingsPermissions, mcp: settingsMcp, autocomplete: settingsAutocomplete, intel: settingsIntel, codebase: settingsCodebase, keyboard: settingsKeyboard, usage: settingsUsage, phone: settingsPhone, about: settingsAbout }[id];
+    const render = { general: settingsGeneral, agents: settingsAgents, instructions: settingsInstructions, permissions: settingsPermissions, mcp: settingsMcp, autocomplete: settingsAutocomplete, intel: settingsIntel, codebase: settingsCodebase, keyboard: settingsKeyboard, usage: settingsUsage, phone: settingsPhone, servers: settingsServers, apps: settingsApps, about: settingsAbout }[id];
     render(body, close)
       .then(() => focus && $(`.agent-card[data-agent="${focus}"]`, body)?.scrollIntoView({ block: 'start' }))
       .catch((e) => body.replaceChildren(h('div', { class: 'turn-error' }, String(e.message || e))));
@@ -72,10 +74,66 @@ async function settingsGeneral(body, close) {
     state.settings = await desk.setSettings({ blame: blame.checked });
     blame.checked ? showBlame() : clearBlame();
   });
+  // On by default: in Desk, a message sent while the agent works goes into the running turn. Off, it queues (as in Code).
+  const steerMsgs = h('input', { type: 'checkbox', checked: s.steerMessages !== false });
+  steerMsgs.addEventListener('change', async () => {
+    state.settings = await desk.setSettings({ steerMessages: steerMsgs.checked });
+    if (activeChat()?.busy) setRunning(true);
+    toast(steerMsgs.checked ? 'Messages you send while Claude works now steer it.' : 'Messages you send while Claude works now wait their turn.');
+  });
+  // Off by default: agents leave out their Co-authored-by trailers, "Generated with" lines and session links.
+  const credit = h('input', { type: 'checkbox', checked: !!s.agentCredit });
+  credit.addEventListener('change', async () => {
+    state.settings = await desk.setSettings({ agentCredit: credit.checked });
+    toast(credit.checked ? 'Agents can credit themselves in new chats.' : 'Agents leave themselves out of commits and PRs in new chats.');
+  });
+  // Off by default on a computer of your own: the browser tools load into every chat and use context.
+  const BROWSER_NOTES = {
+    playwright: "Claude opens, reads, clicks and fills pages in a Chrome window of Switchdesk's own on this computer. Every chat shares its profile, so a site you sign in to there stays signed in. Claude can still set keys and secrets for you.",
+    chrome: "Claude uses your own Chrome through the Claude in Chrome extension, signed in as you there. A chat with it follows Chrome's safety rules, so it won't enter keys, tokens or passwords anywhere, even when you ask.",
+    off: "Claude chats have no browser. They can still search the web and read pages.",
+  };
+  const browser = h(
+    'select',
+    {},
+    h('option', { value: 'playwright', selected: s.claudeBrowser === 'playwright' }, "Switchdesk's browser"),
+    h('option', { value: 'chrome', selected: s.claudeBrowser === 'chrome' }, 'Claude in Chrome'),
+    h('option', { value: 'off', selected: !s.claudeBrowser || s.claudeBrowser === 'off' }, 'None')
+  );
+  const browserNote = h('div', { class: 'muted small' }, BROWSER_NOTES[browser.value] + ' Applies to new chats.');
+  browser.addEventListener('change', async () => {
+    state.settings = await desk.setSettings({ claudeBrowser: browser.value });
+    browserNote.textContent = BROWSER_NOTES[browser.value] + ' Applies to new chats.';
+    toast(browser.value === 'off' ? 'New Claude chats have no browser.' : `New Claude chats use ${browser.selectedOptions[0].textContent}.`);
+  });
   body.replaceChildren(
     h('h3', {}, 'General'),
     field('Theme', theme),
     h('label', { class: 'perm-toggle' }, blame, h('div', {}, h('b', {}, 'Show who last changed each line'), h('div', { class: 'muted small' }, "The author, when and the commit message, at the end of the line you're on (git blame)."))),
+    h(
+      'label',
+      { class: 'perm-toggle' },
+      steerMsgs,
+      h(
+        'div',
+        {},
+        h('b', {}, 'Steer Claude with messages you send while it works'),
+        h('div', { class: 'muted small' }, 'In Desk, a message sent mid-turn goes straight into the running turn and Claude takes it in at its next step; other agents stop and take your message. Off, it waits in a queue and goes once the turn ends, as in Code. Alt+Enter still starts it in a chat of its own either way.')
+      )
+    ),
+    field('Browser for Claude chats', browser),
+    browserNote,
+    h(
+      'label',
+      { class: 'perm-toggle' },
+      credit,
+      h(
+        'div',
+        {},
+        h('b', {}, 'Let agents credit themselves in commits and pull requests'),
+        h('div', { class: 'muted small' }, 'Lines like "Co-Authored-By: Claude", "Generated with Claude Code", a session link, "Co-authored-by: Codex" or "Made with Cursor". Off, Switchdesk turns them off in Claude Code, Copilot and Cursor and tells every agent to leave them out. Applies to chats you start next. Codex\'s own trailer also follows the commit attribution setting in your ChatGPT account.')
+      )
+    ),
     field('Claude Code location', pathInput, 'Leave blank and Switchdesk finds it for you.'),
     h(
       'div',
@@ -179,7 +237,8 @@ async function settingsPermissions(body) {
     h(
       'div',
       { class: 'set-box' },
-      toggle('skipAll', 'Skip all permission prompts', 'Every agent runs commands, edits files and fetches pages without asking, like --dangerously-skip-permissions. Codex also leaves its folder sandbox. Blocked commands below are still refused.', 'Agents will run any command and change any file without asking you first. Blocked commands are still refused. Turn this on?'),
+      toggle('skipAll', 'Skip all permission prompts', 'Every agent runs commands, edits files and fetches pages without asking, like --dangerously-skip-permissions. Codex also leaves its folder sandbox. Blocked commands below are still refused, and "Always ask first" commands still ask unless you turn that off too.', 'Agents will run any command and change any file without asking you first. Blocked commands are still refused. Turn this on?'),
+      pol.skipAll ? toggle('skipAsk', 'Don’t ask about "Always ask first" commands either', 'Nothing asks at all, not even rm -rf or git push --force. Blocked commands are still refused.', 'Agents will run rm -rf, git push --force and the rest of "Always ask first" without asking you. Turn this on?') : null,
       toggle('commands', 'Run any command without asking', 'Every command is allowed except the blocked ones.'),
       toggle('edits', 'Edit files without asking', 'Only files inside the open folders. Edits elsewhere still ask.'),
       toggle('web', 'Fetch web pages and search without asking', '')
@@ -388,6 +447,13 @@ function resetText(at) {
 const MAKER = 'https://slatermarketing.co.uk';
 
 async function settingsPhone(body) {
+  // A code to type on the phone instead of scanning: one phone, 10 minutes.
+  const pairBox = h('div', { class: 'phone-pair' });
+  const showCode = async () => {
+    const c = await desk.phone.pairCode();
+    if (!c) return pairBox.replaceChildren();
+    pairBox.replaceChildren(h('span', { class: 'small' }, 'then type this code: '), h('b', { class: 'phone-code' }, `${c.code.slice(0, 3)} ${c.code.slice(3)}`), h('span', { class: 'muted small' }, ' (works once, for 10 minutes) '), h('button', { class: 'btn small', onclick: showCode }, 'New code'));
+  };
   const render = (st) => {
     const toggle = h('input', { type: 'checkbox', checked: !!st.on });
     toggle.addEventListener('change', async () => {
@@ -416,15 +482,50 @@ async function settingsPhone(body) {
               'div',
               {},
               h('p', { class: 'small' }, "Scan this with your phone's camera. It signs your phone in, so you can add the page to your home screen and open it any time."),
-              ...st.urls.map((u) => h('div', { class: 'small' }, h('code', { class: 'phone-url' }, u.url.replace(/\?t=.*/, '')), u.tailscale ? h('span', { class: 'muted' }, ' (Tailscale)') : null)),
+              h('p', { class: 'small' }, "Can't scan it? Open this address in your phone's browser:"),
+              ...st.urls.map((u) => h('div', { class: 'small' }, h('code', { class: 'phone-url' }, u.url.replace(/\/\?t=.*/, '')), u.tailscale ? h('span', { class: 'muted' }, ' (Tailscale)') : null)),
+              pairBox,
               h('p', { class: 'muted small' }, st.tailscaleOnly ? 'Only your Tailscale devices can reach it, and Tailscale encrypts everything on the way.' : "On Wi-Fi the page isn't encrypted, so without Tailscale only use networks you trust, like home or the office. Windows may ask whether to let Switchdesk on private networks; say yes."),
               h('button', { class: 'btn small', onclick: async () => (render(await desk.phone.newCode()), toast('New code made. Phones signed in before need to scan it again.')) }, 'Sign out every phone')
             )
           )
         : null
     );
+    if (st.on) showCode();
   };
   render(await desk.phone.status());
+}
+
+// Other apps handing work to Switchdesk, through its MCP server (handoff-mcp.js).
+async function settingsApps(body) {
+  const st = await desk.handoff.status();
+  const add = (app, label) =>
+    h(
+      'button',
+      {
+        class: `btn${st[app] ? '' : ' primary'}`,
+        onclick: async () => {
+          try {
+            await desk.handoff.add(app);
+            toast(`Added. Restart ${label} to pick it up.`);
+            settingsApps(body);
+          } catch (err) {
+            toast(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+          }
+        },
+      },
+      st[app] ? `Added to ${label} ✓ (update)` : `Add to ${label}`
+    );
+  const entry = JSON.stringify({ mcpServers: { switchdesk: st.spec } }, null, 2);
+  body.replaceChildren(
+    h('h3', {}, 'Let other apps hand work over'),
+    h('p', { class: 'muted small' }, 'Claude Desktop, Cursor and other apps with MCP can hand a coding task to Switchdesk: it starts a chat in the folder they name, with the agent they ask for, and they can check on it, follow up, stop it and read the result. It shows here as an ordinary chat, so you can watch it, answer what it asks and stop it. It works on this computer only, and opens Switchdesk if it isn’t open.'),
+    h('p', { class: 'small' }, 'Then ask, say, “hand this to Switchdesk: fix the failing test in ~/Projects/shop”.'),
+    h('div', { class: 'row' }, add('claude', 'Claude Desktop'), add('cursor', 'Cursor')),
+    h('p', { class: 'muted small' }, 'Any other app: add this to its MCP servers.'),
+    h('pre', { class: 'mcp-entry' }, entry),
+    h('button', { class: 'btn small', onclick: () => navigator.clipboard.writeText(entry).then(() => toast('Copied.')) }, 'Copy')
+  );
 }
 
 async function settingsAbout(body) {
@@ -454,6 +555,8 @@ async function settingsAbout(body) {
 async function settingsUsage(body) {
   await loadAccounts();
   const { keys, limits } = await desk.usage.summary();
+  for (const [k, v] of Object.entries(limits)) newerUsage(k, v);
+  renderAccountPill(); // the status bar shows what this page does
   const all = [...new Set([...Object.keys(limits), ...Object.keys(keys)])].sort((a, b) => ((keys[b] && keys[b].month.input + keys[b].month.output) || 0) - ((keys[a] && keys[a].month.input + keys[a].month.output) || 0));
   const bar = (label, w) =>
     w &&
@@ -493,6 +596,12 @@ async function settingsUsage(body) {
   body.replaceChildren(
     h('h3', {}, 'Usage'),
     h('p', { class: 'muted small' }, "What each agent and Claude account has used in Switchdesk. Tokens in includes the conversation each turn re-reads. Plan limits are as the agent last reported them, so they update after each chat turn."),
+    h(
+      'label',
+      { class: 'check set-box' },
+      h('input', { type: 'checkbox', id: 'carry-on-reset', checked: state.settings.carryOnAtReset !== false, onchange: async (e) => (state.settings = await desk.setSettings({ carryOnAtReset: e.target.checked })) }),
+      h('span', {}, h('b', {}, 'Carry on when a limit resets. '), h('span', { class: 'muted' }, "When an agent runs out partway through and there's no other agent with room, the chat waits and carries on by itself once the limit resets. Long runs always do."))
+    ),
     ...(boxes.length ? boxes : [h('div', { class: 'muted small' }, 'Nothing yet. Usage shows here once you’ve chatted with an agent.')])
   );
 }

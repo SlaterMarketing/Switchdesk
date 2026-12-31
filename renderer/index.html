@@ -51,9 +51,20 @@
           <section id="panel-git" class="side-panel hidden"></section>
           <section id="panel-debug" class="side-panel hidden"></section>
           <section id="panel-history" class="side-panel hidden">
-            <div class="panel-tools"><button id="btn-new-chat-side" class="btn small">New chat</button></div>
+            <div class="panel-tools"><button id="btn-new-chat-side" class="btn small"><span class="nav-icon desk-icon"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>New chat</button></div>
+            <div class="panel-tools history-search"><span class="nav-icon desk-icon search-icon"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><input id="history-filter" placeholder="Search chats" spellcheck="false" title="Search your chats by name (Ctrl+K in Desk)" /><kbd class="desk-icon">Ctrl K</kbd></div>
+            <!-- Desk only: the tools the chat header has in Code, as places to go, like the top of Claude's sidebar. -->
+            <nav id="desk-nav">
+              <button data-go="btn-board" title="Every chat's work at a glance, and start several at once"><span class="nav-icon"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Board</button>
+              <button data-go="btn-schedule" title="Prompts that run on their own"><span class="nav-icon"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Scheduled</button>
+              <button data-go="btn-long-run" title="A big job planned as milestones, left to work on its own"><span class="nav-icon"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Long runs</button>
+              <button data-go="btn-compare" title="Send one message to several agents and compare what they do"><span class="nav-icon"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 5h6v14H4zM14 5h6v14h-6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Compare agents</button>
+              <button id="nav-files" title="Everything agents made for you in this project, to find again"><span class="nav-icon"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Files</button>
+            </nav>
             <div id="history-list"></div>
           </section>
+          <!-- Desk only: who you're signed in as, your plan limits and updates, in place of the status bar. -->
+          <div id="desk-account"></div>
         </aside>
         <div class="resizer" data-resize="sidebar"></div>
 
@@ -74,6 +85,7 @@
             <div id="nb-view" class="hidden"></div>
             <div id="pr-view" class="hidden"></div>
             <div id="board-view" class="hidden"></div>
+            <div id="run-view" class="hidden"></div>
             <div id="preview" class="hidden">
               <div class="preview-bar">
                 <button id="preview-back" class="icon-btn" title="Back">←</button>
@@ -138,16 +150,19 @@
           <div class="chat-header">
             <div id="chat-tabs"></div>
             <button id="btn-board" class="icon-btn" title="Board: every chat's work at a glance, and start several at once">▦</button>
+            <button id="btn-long-run" class="icon-btn" title="Long run: a big job planned as milestones, left to work on its own (overnight, say)">🌙</button>
             <button id="btn-schedule" class="icon-btn" title="Scheduled tasks: prompts that run on their own">⏲</button>
             <button id="btn-compare" class="icon-btn" title="Send one message to several agents and compare what they do">⫘</button>
             <button id="btn-new-copy" class="icon-btn" title="New chat in its own copy, to run agents in parallel (⌘⌥N)">⑂</button>
             <button id="btn-new-chat" class="icon-btn" title="New chat (⌘N)">＋</button>
             <button id="btn-history" class="icon-btn" title="Past chats">◷</button>
+            <button id="btn-desk-outputs" class="icon-btn desk-outputs-btn hidden" title="Files this chat made"></button>
           </div>
           <div id="compare-bar" class="hidden"></div>
           <div id="worktree-bar" class="hidden"></div>
           <div id="messages-host"></div>
           <div id="composer">
+            <button id="jump-latest" class="jump-latest hidden" title="Jump to the latest">↓ Latest</button>
             <div id="queue" class="hidden"></div>
             <div id="chips"></div>
             <div class="composer-box">
@@ -160,9 +175,8 @@
                   <div id="mode-menu" class="popup hidden">
                     <button data-mode="ask"><b>Ask</b><span>Answers questions, never edits</span></button>
                     <button data-mode="plan"><b>Plan</b><span>Researches, then proposes a plan to approve</span></button>
-                    <button data-mode="agent"><b>Agent</b><span>Edits files, asks before running commands</span></button>
+                    <button data-mode="agent"><b>Agent</b><span>Edits files and runs commands. Settings → Permissions decides what asks first</span></button>
                     <button data-mode="debug"><b>Debug</b><span>Finds a bug's cause from logs while you reproduce it, then fixes it</span></button>
-                    <button data-mode="auto"><b>Auto</b><span>Edits and runs commands with a safety classifier</span></button>
                   </div>
                 </div>
                 <select id="model-select" title="Model"></select>
@@ -178,6 +192,7 @@
                 <span id="chat-usage"></span>
                 <button id="attach-btn" class="attach-btn" title="Attach files: Word, PDF, Excel, PowerPoint, text or images"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
                 <button id="mic-btn" class="attach-btn" title="Talk instead of typing (uses your computer's dictation)"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                <button id="spin-btn" class="spin-btn hidden" title="Start this in a new chat instead, alongside this one (Alt+Enter)">New chat ↗</button>
                 <button id="send-btn" class="send-btn" title="Send (Enter)">↑</button>
               </div>
             </div>
@@ -219,7 +234,9 @@
     <script src="worktree.js"></script>
     <script src="compare.js"></script>
     <script src="opinion.js"></script>
+    <script src="schedule-time.js"></script>
     <script src="schedule.js"></script>
+    <script src="longrun.js"></script>
     <script src="notebook.js"></script>
     <script src="ssh.js"></script>
     <script src="git.js"></script>
@@ -228,12 +245,14 @@
     <script src="linear.js"></script>
     <script src="board.js"></script>
     <script src="deskview.js"></script>
+    <script src="projects.js"></script>
     <script src="search.js"></script>
     <script src="terminal.js"></script>
     <script src="settings.js"></script>
     <script src="accounts.js"></script>
     <script src="agents.js"></script>
     <script src="phone-link.js"></script>
+    <script src="servers.js"></script>
     <script src="palette.js"></script>
     <script src="keys.js"></script>
     <script src="autocomplete.js"></script>
