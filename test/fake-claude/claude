@@ -127,7 +127,8 @@ async function demo(steps, content) {
     else if (s.read) {
       const file = path.join(process.cwd(), s.read);
       assistant([{ type: 'tool_use', id, name: 'Read', input: { file_path: file } }]);
-      toolResult(id, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+      const type = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }[path.extname(file).toLowerCase()];
+      toolResult(id, type && fs.existsSync(file) ? [{ type: 'text', text: 'Read the image.' }, { type: 'image', source: { type: 'base64', media_type: type, data: fs.readFileSync(file).toString('base64') } }] : fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
     } else if (s.make) {
       // A file made by a command it ran (an export, say), with no edit tool call of its own.
       fs.mkdirSync(path.dirname(s.make.path), { recursive: true });

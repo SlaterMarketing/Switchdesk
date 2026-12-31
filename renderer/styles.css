@@ -177,6 +177,8 @@ body.mac #titlebar { padding-left: 78px; }
 #chat-usage { font-size: 11px; color: var(--text-dim); white-space: nowrap; }
 .msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .msg-images img { max-width: 140px; max-height: 100px; border-radius: 6px; border: 1px solid var(--border); }
+.msg-images img, .msg-text img, .chip.image img, .out-image, .nb-out.image { cursor: zoom-in; }
+.tool .out .msg-images img { max-width: 100%; max-height: 220px; }
 .msg-user { align-self: stretch; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 11px; white-space: pre-wrap; word-break: break-word; color: var(--text-strong); }
 .msg-user { position: relative; }
 .msg-user .rewind-btn { position: absolute; top: 5px; right: 6px; opacity: 0; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-dim); font: 11px var(--sans); padding: 1px 7px; border-radius: 5px; cursor: pointer; }
@@ -191,6 +193,7 @@ body.mac #titlebar { padding-left: 78px; }
 .msg-text { word-break: break-word; }
 .msg-text p { margin: 0 0 8px; }
 .msg-text p:last-child { margin-bottom: 0; }
+.msg-text img { display: block; max-width: 100%; height: auto; margin: 6px 0; border-radius: 6px; }
 .msg-text h1, .msg-text h2, .msg-text h3 { font-size: 14px; margin: 12px 0 6px; color: var(--text-strong); }
 .msg-text ul, .msg-text ol { margin: 4px 0 8px; padding-left: 20px; }
 .msg-text code { font-family: var(--mono); font-size: 12px; background: var(--bg-hover); padding: 1px 4px; border-radius: 4px; }
@@ -310,6 +313,10 @@ body.mac #titlebar { padding-left: 78px; }
 /* modals */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; z-index: 58; }
 .modal { width: min(560px, 92vw); background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45); overflow: hidden; }
+/* A picture opened full size: the backdrop's modal, just the image. */
+.modal-backdrop:has(.zoom) { align-items: center; padding: 4vh 3vw; }
+.modal:has(.zoom) { width: auto; max-width: 94vw; background: none; border: none; box-shadow: none; overflow: visible; }
+.modal .zoom { display: block; max-width: 94vw; max-height: 88vh; border-radius: 8px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5); background: var(--bg); }
 .modal input.big { width: 100%; border: none; border-bottom: 1px solid var(--border); background: transparent; color: var(--text-strong); padding: 12px 14px; font-size: 14px; outline: none; }
 .modal .results { max-height: 50vh; overflow: auto; padding: 4px; }
 .modal .body { padding: 14px; display: grid; gap: 10px; }
