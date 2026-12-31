@@ -18,6 +18,7 @@ const SETTINGS_SECTIONS = [
   ['keyboard', 'Keyboard'],
   ['usage', 'Usage'],
   ['phone', 'Phone'],
+  ['servers', 'Servers'],
   ['apps', 'Other apps'],
   ['about', 'About'],
 ];
@@ -41,7 +42,7 @@ function openSettings(section = 'general') {
     if (focus) id = 'agents';
     nav.replaceChildren(...SETTINGS_SECTIONS.map(([k, label]) => h('button', { class: k === id ? 'active' : '', 'data-section': k, onclick: () => show(k) }, label)));
     body.replaceChildren(h('div', { class: 'muted small' }, 'Loading…'));
-    const render = { general: settingsGeneral, agents: settingsAgents, instructions: settingsInstructions, permissions: settingsPermissions, mcp: settingsMcp, autocomplete: settingsAutocomplete, intel: settingsIntel, codebase: settingsCodebase, keyboard: settingsKeyboard, usage: settingsUsage, phone: settingsPhone, apps: settingsApps, about: settingsAbout }[id];
+    const render = { general: settingsGeneral, agents: settingsAgents, instructions: settingsInstructions, permissions: settingsPermissions, mcp: settingsMcp, autocomplete: settingsAutocomplete, intel: settingsIntel, codebase: settingsCodebase, keyboard: settingsKeyboard, usage: settingsUsage, phone: settingsPhone, servers: settingsServers, apps: settingsApps, about: settingsAbout }[id];
     render(body, close)
       .then(() => focus && $(`.agent-card[data-agent="${focus}"]`, body)?.scrollIntoView({ block: 'start' }))
       .catch((e) => body.replaceChildren(h('div', { class: 'turn-error' }, String(e.message || e))));
@@ -73,16 +74,55 @@ async function settingsGeneral(body, close) {
     state.settings = await desk.setSettings({ blame: blame.checked });
     blame.checked ? showBlame() : clearBlame();
   });
+  // On by default: in Desk, a message sent while the agent works goes into the running turn. Off, it queues (as in Code).
+  const steerMsgs = h('input', { type: 'checkbox', checked: s.steerMessages !== false });
+  steerMsgs.addEventListener('change', async () => {
+    state.settings = await desk.setSettings({ steerMessages: steerMsgs.checked });
+    if (activeChat()?.busy) setRunning(true);
+    toast(steerMsgs.checked ? 'Messages you send while Claude works now steer it.' : 'Messages you send while Claude works now wait their turn.');
+  });
   // Off by default: agents leave out their Co-authored-by trailers, "Generated with" lines and session links.
   const credit = h('input', { type: 'checkbox', checked: !!s.agentCredit });
   credit.addEventListener('change', async () => {
     state.settings = await desk.setSettings({ agentCredit: credit.checked });
     toast(credit.checked ? 'Agents can credit themselves in new chats.' : 'Agents leave themselves out of commits and PRs in new chats.');
   });
+  // Off by default on a computer of your own: the browser tools load into every chat and use context.
+  const BROWSER_NOTES = {
+    playwright: "Claude opens, reads, clicks and fills pages in a Chrome window of Switchdesk's own on this computer. Every chat shares its profile, so a site you sign in to there stays signed in. Claude can still set keys and secrets for you.",
+    chrome: "Claude uses your own Chrome through the Claude in Chrome extension, signed in as you there. A chat with it follows Chrome's safety rules, so it won't enter keys, tokens or passwords anywhere, even when you ask.",
+    off: "Claude chats have no browser. They can still search the web and read pages.",
+  };
+  const browser = h(
+    'select',
+    {},
+    h('option', { value: 'playwright', selected: s.claudeBrowser === 'playwright' }, "Switchdesk's browser"),
+    h('option', { value: 'chrome', selected: s.claudeBrowser === 'chrome' }, 'Claude in Chrome'),
+    h('option', { value: 'off', selected: !s.claudeBrowser || s.claudeBrowser === 'off' }, 'None')
+  );
+  const browserNote = h('div', { class: 'muted small' }, BROWSER_NOTES[browser.value] + ' Applies to new chats.');
+  browser.addEventListener('change', async () => {
+    state.settings = await desk.setSettings({ claudeBrowser: browser.value });
+    browserNote.textContent = BROWSER_NOTES[browser.value] + ' Applies to new chats.';
+    toast(browser.value === 'off' ? 'New Claude chats have no browser.' : `New Claude chats use ${browser.selectedOptions[0].textContent}.`);
+  });
   body.replaceChildren(
     h('h3', {}, 'General'),
     field('Theme', theme),
     h('label', { class: 'perm-toggle' }, blame, h('div', {}, h('b', {}, 'Show who last changed each line'), h('div', { class: 'muted small' }, "The author, when and the commit message, at the end of the line you're on (git blame)."))),
+    h(
+      'label',
+      { class: 'perm-toggle' },
+      steerMsgs,
+      h(
+        'div',
+        {},
+        h('b', {}, 'Steer Claude with messages you send while it works'),
+        h('div', { class: 'muted small' }, 'In Desk, a message sent mid-turn goes straight into the running turn and Claude takes it in at its next step; other agents stop and take your message. Off, it waits in a queue and goes once the turn ends, as in Code. Alt+Enter still starts it in a chat of its own either way.')
+      )
+    ),
+    field('Browser for Claude chats', browser),
+    browserNote,
     h(
       'label',
       { class: 'perm-toggle' },
